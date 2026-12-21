@@ -25,8 +25,8 @@ constexpr const char* kTag = "beat-dance";
 constexpr TickType_t kTickPeriod = pdMS_TO_TICKS(20); // 50 Hz (matches servo_task)
 
 // Led modes matching main/led_task.cpp
+constexpr std::uint8_t kLedOff      = 0;
 constexpr std::uint8_t kLedSolid    = 1;
-constexpr std::uint8_t kLedBreath   = 2;
 constexpr std::uint8_t kLedGradient = 3;
 
 struct RxEvent {
@@ -111,7 +111,6 @@ void beat_dance_task(void*)
     std::uint32_t last_pad_servo_ms = 0;
     std::uint32_t nod_return_at_ms = 0;
     std::uint32_t shout_until_ms = 0;
-    std::uint32_t happy_until_ms = 0;
     std::uint32_t banzai_until_ms = 0;
     std::uint32_t drum_bounce_until_ms = 0;
     std::uint32_t last_sparkle_ms = 0;
@@ -258,7 +257,6 @@ void beat_dance_task(void*)
                         nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 155u);
                     }
                     drum_bounce_until_ms = now + 260u;
-                    happy_until_ms = std::max(happy_until_ms, now + 450u);
                     emit_drum_hand(0, vel);
                     emit_sparkles(now, 1u, false);
                     led_flash = std::max(led_flash, 0.65f + 0.35f * vel);
@@ -276,7 +274,6 @@ void beat_dance_task(void*)
                     }
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 260u;
-                    happy_until_ms = std::max(happy_until_ms, now + 450u);
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                     emit_sparkles(now, 2u, false);
                     led_flash = std::max(led_flash, 0.55f + 0.35f * vel);
@@ -315,7 +312,6 @@ void beat_dance_task(void*)
                         last_pad_servo_ms = now;
                         hand_side_toggle = -hand_side_toggle;
                         drum_bounce_until_ms = now + 240u;
-                        happy_until_ms = std::max(happy_until_ms, now + 420u);
                         emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                         led_flash = std::max(led_flash, 0.65f);
                         led_flash_color = 0x00FF40C0u;
@@ -331,7 +327,6 @@ void beat_dance_task(void*)
                     }
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 240u;
-                    happy_until_ms = std::max(happy_until_ms, now + 420u);
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                     mouth_level = std::max(mouth_level, 0.65f * vel);
                     led_flash = std::max(led_flash, 0.70f * vel);
@@ -373,7 +368,6 @@ void beat_dance_task(void*)
                 mouth_level = 0.0f;
                 nod_down = false;
                 shout_until_ms = 0;
-                happy_until_ms = 0;
                 banzai_until_ms = 0;
                 drum_bounce_until_ms = 0;
                 is_idle = true;
@@ -418,10 +412,13 @@ void beat_dance_task(void*)
             ESP_LOGI(kTag, "[SC:ACT_SERVO] idle timeout -> neutral home");
         }
 
-        // Smooth decay of envelopes & mouth lip-sync
+        // Smooth decay of envelopes & mouth lip-sync (snap tiny tails cleanly to 0)
         beat_env *= 0.86f;
         parts_env *= 0.84f;
         music_env *= 0.88f;
+        if (beat_env < 0.015f) beat_env = 0.0f;
+        if (parts_env < 0.015f) parts_env = 0.0f;
+        if (music_env < 0.015f) music_env = 0.0f;
         if (now < shout_until_ms) {
             mouth_level = std::max(mouth_level, 0.85f);
         } else {
@@ -445,42 +442,31 @@ void beat_dance_task(void*)
         g_state->face.hand_energy.store(std::clamp(hand_energy, 0.0f, 1.0f), std::memory_order_relaxed);
         g_state->face.beat_bpm.store(bpm, std::memory_order_relaxed);
 
-        // Energetic expression mood while actively dancing (unless Voice/Crash shout is active).
-        // Never fall back to Doubt (?) on Minor keys or pad hits: Minor key uses a cool/focused
-        // Neutral baseline (with cool violet/indigo LED palette) and smiles (Happy) on hits/peaks;
-        // Major key smiles readily on active groove.
+        // Keep Neutral as the main expression during normal playback, beats, and regular drum/pad
+        // hits (reserving Surprised for Voice one-shot shouts & Crash hits; key mood still drives
+        // the LED color palette).
         if (!is_idle && now >= shout_until_ms) {
-            const float groove = std::max({beat_env, parts_env, music_env});
-            const bool pad_happy = (now < happy_until_ms);
-            avatar::Expression expr = avatar::Expression::Neutral;
-            if (key_valid) {
-                if (is_minor) {
-                    expr = (pad_happy || groove > 0.35f) ? avatar::Expression::Happy
-                                                         : avatar::Expression::Neutral;
-                } else {
-                    expr = (pad_happy || groove > 0.12f) ? avatar::Expression::Happy
-                                                         : avatar::Expression::Neutral;
-                }
-            } else if (pad_happy || groove > 0.20f) {
-                expr = avatar::Expression::Happy;
-            }
-            g_state->face.expression.store(static_cast<int>(expr), std::memory_order_relaxed);
+            g_state->face.expression.store(static_cast<int>(avatar::Expression::Neutral),
+                                           std::memory_order_relaxed);
         }
 
         // --- Switchable LED Reaction Controller (+ Phase 2 Gater override) ---
+        // Stay completely OFF (0,0,0) when idle/silent; light up ONLY in sync with
+        // real sound, beats, or pad hits, decaying cleanly back to OFF when quiet.
         led_flash *= 0.82f; // Smooth ~200ms decay at 50 Hz
-        if (led_flash < 0.02f) led_flash = 0.0f;
+        if (led_flash < 0.03f) led_flash = 0.0f;
         if (led_rainbow_burst && now >= led_rainbow_until_ms) {
             led_rainbow_burst = false;
         }
 
+        const float audio_env = std::max({beat_env, parts_env, music_env});
         const std::uint32_t mood_rgb = mood_base_color(key_valid, is_minor, musical_key);
         if (g_gater_override.load(std::memory_order_relaxed)) {
             // Phase 2 Gater strobe override hook
             const bool on = ((now / 60u) & 1u) == 0;
-            g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
-            g_state->led.color.store(0x0040FF80u, std::memory_order_relaxed);
-            g_state->led.brightness.store(on ? 220 : 8, std::memory_order_relaxed);
+            g_state->led.mode.store(on ? kLedSolid : kLedOff, std::memory_order_relaxed);
+            g_state->led.color.store(on ? 0x0040FF80u : 0u, std::memory_order_relaxed);
+            g_state->led.brightness.store(on ? 220 : 0, std::memory_order_relaxed);
         } else {
             const auto lmode = current_led_mode();
             switch (lmode) {
@@ -490,36 +476,51 @@ void beat_dance_task(void*)
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(8, std::memory_order_relaxed);
                     g_state->led.brightness.store(190, std::memory_order_relaxed);
-                } else {
-                    g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
-                    const std::uint32_t col = (led_flash > 0.12f) ? led_flash_color : mood_rgb;
+                } else if (led_flash >= 0.03f) {
                     const std::uint8_t br = static_cast<std::uint8_t>(
-                        std::clamp<float>(16.0f + led_flash * 215.0f, 12.0f, 235.0f));
-                    g_state->led.color.store(col, std::memory_order_relaxed);
+                        std::clamp<float>(led_flash * 235.0f, 0.0f, 235.0f));
+                    g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
+                    g_state->led.color.store(led_flash_color, std::memory_order_relaxed);
                     g_state->led.brightness.store(br, std::memory_order_relaxed);
+                } else {
+                    g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
+                    g_state->led.color.store(0u, std::memory_order_relaxed);
+                    g_state->led.brightness.store(0u, std::memory_order_relaxed);
                 }
                 break;
             }
             case LedReactionMode::MoodGlow: {
-                const float level = std::max({beat_env, parts_env, music_env, led_flash * 0.7f});
-                g_state->led.mode.store(is_idle ? kLedBreath : kLedSolid, std::memory_order_relaxed);
-                g_state->led.color.store(mood_rgb, std::memory_order_relaxed);
-                const std::uint8_t br = static_cast<std::uint8_t>(
-                    std::clamp<float>(22.0f + level * 185.0f, 18.0f, 210.0f));
-                g_state->led.brightness.store(br, std::memory_order_relaxed);
+                const float level = std::max(audio_env, led_flash * 0.85f);
+                if (level >= 0.03f) {
+                    const std::uint8_t br = static_cast<std::uint8_t>(
+                        std::clamp<float>(level * 220.0f, 0.0f, 220.0f));
+                    g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
+                    g_state->led.color.store(mood_rgb, std::memory_order_relaxed);
+                    g_state->led.brightness.store(br, std::memory_order_relaxed);
+                } else {
+                    g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
+                    g_state->led.color.store(0u, std::memory_order_relaxed);
+                    g_state->led.brightness.store(0u, std::memory_order_relaxed);
+                }
                 break;
             }
             case LedReactionMode::Rainbow: {
-                const float level = std::max({beat_env, parts_env, music_env, led_flash});
-                // Faster rainbow rotation at higher BPM / beat hits
-                const float base_ds = std::clamp<float>(4800.0f / bpm, 12.0f, 60.0f);
-                const std::uint8_t period_ds = static_cast<std::uint8_t>(
-                    std::clamp<float>(base_ds * (1.0f - 0.55f * level), 6.0f, 60.0f));
-                const std::uint8_t br = static_cast<std::uint8_t>(
-                    std::clamp<float>(34.0f + level * 160.0f, 28.0f, 200.0f));
-                g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
-                g_state->led.gradient_period_ds.store(period_ds, std::memory_order_relaxed);
-                g_state->led.brightness.store(br, std::memory_order_relaxed);
+                const float level = std::max(audio_env, led_flash);
+                if (level >= 0.03f) {
+                    // Faster rainbow rotation at higher BPM / beat hits
+                    const float base_ds = std::clamp<float>(4800.0f / bpm, 12.0f, 60.0f);
+                    const std::uint8_t period_ds = static_cast<std::uint8_t>(
+                        std::clamp<float>(base_ds * (1.0f - 0.55f * level), 6.0f, 60.0f));
+                    const std::uint8_t br = static_cast<std::uint8_t>(
+                        std::clamp<float>(level * 210.0f, 0.0f, 210.0f));
+                    g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
+                    g_state->led.gradient_period_ds.store(period_ds, std::memory_order_relaxed);
+                    g_state->led.brightness.store(br, std::memory_order_relaxed);
+                } else {
+                    g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
+                    g_state->led.color.store(0u, std::memory_order_relaxed);
+                    g_state->led.brightness.store(0u, std::memory_order_relaxed);
+                }
                 break;
             }
             }
@@ -550,8 +551,12 @@ void start(SharedState& state, const ServoLimits& limits)
         g_rx_queue = xQueueCreate(32, sizeof(RxEvent));
     }
     // Keep servos active during Beat Dance; speaker stays silent on Stack-chan.
+    // Start LED bar completely OFF (0,0,0) until real sound/beat/pad hits arrive.
     g_state->servo.dance_active.store(true, std::memory_order_relaxed);
     g_state->led.mouth_sync_enabled.store(false, std::memory_order_relaxed);
+    g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
+    g_state->led.color.store(0u, std::memory_order_relaxed);
+    g_state->led.brightness.store(0u, std::memory_order_relaxed);
 
     if (xTaskCreatePinnedToCoreWithCaps(beat_dance_task, "beat_dance", 4096, nullptr, 3,
                                         nullptr, 1, stackchan::kNoFlashTaskStackCaps) != pdPASS) {
