@@ -23,7 +23,7 @@ constexpr const char* kTag = "led";
 // 2026-06-07 after task_wdt on IDLE1 started firing once Phase 2 SSE +
 // conv-task TLS + LED + render + speaker/mic all crowded CPU 1 (touch taps
 // were being dropped, render dt stretched). See docs/known_issues.md §1.
-constexpr TickType_t kPeriodTicks = pdMS_TO_TICKS(100);
+constexpr TickType_t kPeriodTicks = pdMS_TO_TICKS(50);
 
 constexpr std::uint8_t kModeOff = 0;
 constexpr std::uint8_t kModeSolid = 1;

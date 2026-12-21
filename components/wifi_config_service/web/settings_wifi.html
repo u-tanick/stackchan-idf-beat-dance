@@ -396,7 +396,7 @@
     <button data-tab="conn"   class="active" role="tab">接続</button>
     <button data-tab="avatar"             role="tab">アバター</button>
     <button data-tab="audio"              role="tab">音声</button>
-    <button data-tab="chat"               role="tab">会話</button>
+    <button data-tab="chat" style="display:none" role="tab">会話</button>
     <button data-tab="device"             role="tab">デバイス</button>
     <button data-tab="maint"              role="tab">メンテ</button>
   </nav>
@@ -523,7 +523,7 @@
       </select>
     </div>
 
-    <div id="rtp-section">
+    <div id="rtp-section" style="display:none">
       <h2 class="section-title">Wi-Fi RTP 音声受信</h2>
       <label class="toggle-label" for="rtp-enabled">
         <input type="checkbox" id="rtp-enabled" checked>
@@ -725,7 +725,7 @@
       <p class="hint" style="margin:0.2rem 0">手を近づけたときに 1 つ選んで話します (形式は上と同じ)。空なら吹き出しだけ出します。</p>
       <textarea id="jtts-prox-phrases" rows="3" placeholder="なあに？ | なあに&#10;ちかいよ&#10;..."></textarea>
     </div>
-    <div id="lt-section">
+    <div id="lt-section" style="display:none">
       <h2 class="section-title">LT タイムキーパー</h2>
       <p class="hint">本体の「LT」タブで開始/停止。ここでは既定時間と通知ワードを設定します（保存しなくても送信で即反映、保存で再起動後も保持）。読みはひらがな（jtts は漢字を読めません）</p>
       <div class="grid2">
@@ -771,6 +771,8 @@
   <!-- ===== 会話 ===== -->
   <section class="tab-panel" data-tab="chat">
     <div id="chat-section">
+      <!-- Beat Dance: Hide unused conversation settings -->
+      <div style="display:none">
       <h2 class="section-title">会話プロバイダ・API キー</h2>
       <label for="provider">会話プロバイダ</label>
       <select id="provider">
@@ -803,6 +805,7 @@
                 style="width:100%;box-sizing:border-box;font-size:0.8rem;padding:0.4rem;border:1px solid #ccc;border-radius:4px;white-space:pre-wrap;font-family:monospace"
                 placeholder="CF-Access-Client-Id: xxxxx.access&#10;CF-Access-Client-Secret: yyyyy"></textarea>
       <p class="hint">会話 API への WebSocket 接続に付与する追加ヘッダ。1 行 1 つ「ヘッダ名: 値」。Cloudflare Access のサービストークン等に使用。全プロバイダ共通。保存後の再起動で反映されます。</p>
+      </div>
 
       <!-- Hidden legacy toggle — operation_mode (selectable in 接続 tab) is
            the real switch now. Kept in the DOM so the refresh/apply JS

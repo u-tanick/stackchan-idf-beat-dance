@@ -238,7 +238,7 @@ struct DeviceConfig {
     // (the legacy openai_enabled / jtts_idle_enabled toggles also default
     // to true, and the migration path in config_store::load preserves any
     // explicit override the user already saved before this field existed).
-    OperationMode operation_mode = OperationMode::Conversation;
+    OperationMode operation_mode = OperationMode::EspNowRemote;
     // ESP-NOW モード (EspNowRemote 受信 / EspNowSender 送信) のプロビジョニング。
     // 送受で一致必須の WiFi チャネル (1–13) と Receiver ID。ID の意味はロール依存:
     //   - EspNowRemote(受信): 自機 ID。送信側 target-id が 0=broadcast か この値に

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "demo_loop.hpp"
+#include "beat_dance_controller.hpp"
 
 #include <algorithm>
 #include <array>
@@ -325,7 +326,9 @@ constexpr const char* kTag = "stackchan";
                 // for the whole turn, so the screen tap is how the user
                 // interrupts. The conversation task consumes this during
                 // playback.
-                if (!consumed &&
+                if (!consumed && external_servo_control) {
+                    app::beat_dance::cycle_led_mode();
+                } else if (!consumed &&
                     g_state->barge_in_enabled.load(std::memory_order_relaxed) &&
                     g_state->conv.active.load(std::memory_order_relaxed) &&
                     !g_state->conv.idle.load(std::memory_order_relaxed)) {
@@ -451,7 +454,7 @@ constexpr const char* kTag = "stackchan";
                     (void)speech.babble(esp_random());
                     next_speech_ms = now_ms + rand_range_ms(kSpeechMinMs, kSpeechMaxMs);
                 }
-            } else {
+            } else if (!external_servo_control) {
                 // Someone else (mic lip-sync) owns the mouth: follow mouth_open.
                 g_state->face.mouth_form.store(-1.0f, std::memory_order_relaxed);
             }
@@ -664,9 +667,9 @@ constexpr const char* kTag = "stackchan";
             next_pose_ms = now_ms + rand_range_ms(kPoseMinMs, kPoseMaxMs);
         }
 
-        // Cycle expression every 5 s — full demo only; during a conversation
-        // the model drives the expression via the set_expression tool.
-        if (allow_full_demo && now_ms >= next_expression_ms) {
+        // Cycle expression every 5 s — full demo only; suppressed during conversation
+        // or Beat Dance (ESP-NOW) mode where the external controller owns expression.
+        if (allow_full_demo && !external_servo_control && now_ms >= next_expression_ms) {
             g_state->face.expression.store(static_cast<int>(kCycle[expression_index]), std::memory_order_relaxed);
             expression_index = (expression_index + 1) % (sizeof(kCycle) / sizeof(kCycle[0]));
             next_expression_ms = now_ms + kExpressionPeriodMs;

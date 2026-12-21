@@ -20,6 +20,7 @@
 
 #include <esp_err.h>
 #include <tl/expected.hpp>
+#include "beat_dance_packet.h"
 
 namespace stackchan::espnow {
 
@@ -35,18 +36,19 @@ struct Pose {
 };
 
 using PoseHandler = std::function<void(const Pose&)>;
+using BeatHandler = std::function<void(const beat_dance_packet_t&, std::int8_t rssi)>;
 
 struct ReceiverConfig {
     std::uint8_t channel = 1;      // 1..13 (範囲外は [1,13] にクランプ)
     std::uint8_t receiver_id = 1;  // 自機 ID。target-id が 0 か この値の時だけ採用
 };
 
-// WiFi(固定チャネル) + ESP-NOW を初期化し、受信を開始する。ハンドラは
-// ESP-NOW の受信コンテキスト (専用タスク) から呼ばれるので、軽量・スレッド
-// セーフに保つこと (SharedState の atomic store 程度)。二重初期化 (esp_netif /
-// event loop) は ESP_ERR_INVALID_STATE を許容する。成功で戻り、以後は
-// バックグラウンドで受信し続ける。
-tl::expected<void, esp_err_t> start(const ReceiverConfig& cfg, PoseHandler on_pose);
+// WiFi(固定チャネル) + ESP-NOW を初期化し、受信を開始する。
+// BeatDance パケットと公式リモコン Pose パケットの両方を受信可能。
+tl::expected<void, esp_err_t> start(const ReceiverConfig& cfg, PoseHandler on_pose, BeatHandler on_beat = nullptr);
+
+// BeatHandler コールバックを後から設定・更新する
+void set_beat_handler(BeatHandler on_beat);
 
 struct SenderConfig {
     std::uint8_t channel = 1;    // 1..13 (受信側と一致必須)

@@ -5,18 +5,17 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 #include <esp_event.h>
 #include <esp_log.h>
 #include <esp_mac.h>
 #include <esp_netif.h>
+#include <esp_now.h>
+#include <esp_timer.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-
-#include <espnow.h>
-#include <espnow_storage.h>
-#include <espnow_utils.h>
 
 namespace stackchan::espnow {
 
@@ -24,49 +23,81 @@ namespace {
 
 constexpr const char* kTag = "espnow-rx";
 
-// 受信フィルタ用に自機 ID とハンドラを保持 (esp-now の C コールバックは
-// ユーザ ポインタを渡せないため、この翻訳単位内の静的で受け渡す)。
 std::uint8_t g_receiver_id = 1;
-PoseHandler g_handler;
+PoseHandler g_pose_handler;
+BeatHandler g_beat_handler;
 
-// 送信ロールの宛先 id。送信トランスポートが上がっているかのフラグも兼ねる。
 std::uint8_t g_send_target_id = 0;
 bool g_sender_ready = false;
 
-// WiFi + esp-now トランスポートの初期化は送受で共有し、一度だけ行う。
 bool g_transport_up = false;
 int g_transport_channel = 0;
 
-// espressif/esp-now の受信コールバック。ライブラリがフレーム ヘッダを剥がした
-// 8 バイト ペイロードが渡る。target-id フィルタを通ったものだけ g_handler へ。
-esp_err_t on_recv(std::uint8_t* src, void* data, size_t size, wifi_pkt_rx_ctrl_t* rx)
+static const uint8_t s_broadcast_mac[ESP_NOW_ETH_ALEN] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+// ネイティブ ESP-NOW 受信コールバック (ESP-IDF 5.0+)
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 1)
+void on_native_recv(const esp_now_recv_info_t* recv_info, const uint8_t* data, int size)
+#else
+void on_native_recv(const uint8_t* addr, const uint8_t* data, int size)
+#endif
 {
-    if (size < 8) {
-        ESP_LOGD(kTag, "RX size=%d (<8) ignored", static_cast<int>(size));
-        return ESP_OK;
+    if (!data || size <= 0) return;
+
+    int8_t rssi = 0;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 1)
+    if (recv_info && recv_info->rx_ctrl) {
+        rssi = static_cast<int8_t>(recv_info->rx_ctrl->rssi);
     }
-    const auto* p = static_cast<const std::uint8_t*>(data);
-    const std::uint8_t tid = p[0];
-    if (tid != 0 && tid != g_receiver_id) {
-        return ESP_OK;  // 他機宛
+#endif
+
+    // 1. BeatDance パケット (16バイト固定, magic 0xBD, 0x01)
+    if (size == sizeof(beat_dance_packet_t) && data[0] == BEAT_DANCE_MAGIC_0 && data[1] == BEAT_DANCE_MAGIC_1) {
+        beat_dance_packet_t pkt;
+        std::memcpy(&pkt, data, sizeof(pkt));
+
+        bool match = (pkt.target_id == 0 || pkt.target_id == g_receiver_id);
+        static std::int64_t s_last_env_log_us = 0;
+        const std::int64_t now_us = esp_timer_get_time();
+        const bool is_env = (pkt.event_type == BEAT_EVENT_ENVELOPE);
+        if (!is_env || (now_us - s_last_env_log_us) >= 1000000) {
+            if (is_env) s_last_env_log_us = now_us;
+            ESP_LOGI(kTag, "[SC:RX_BEAT] seq=%u type=%u part=%u note=%u vel=%u bpm=%.1f rssi=%d match=%s",
+                     pkt.seq_num, pkt.event_type, pkt.part_id, pkt.note_number, pkt.velocity,
+                     pkt.bpm_x10 / 10.0f, static_cast<int>(rssi), match ? "YES" : "NO");
+        }
+
+        if (match && g_beat_handler) {
+            g_beat_handler(pkt, rssi);
+        }
+        return;
     }
-    Pose pose;
-    pose.target_id = tid;
-    pose.yaw = static_cast<std::int16_t>(p[1] | (p[2] << 8));
-    pose.pitch = static_cast<std::int16_t>(p[3] | (p[4] << 8));
-    pose.speed = static_cast<std::int16_t>(p[5] | (p[6] << 8));
-    pose.laser = p[7];
-    pose.rssi = rx ? static_cast<std::int8_t>(rx->rssi) : 0;
-    if (g_handler) {
-        g_handler(pose);
+
+    // 2. 公式リモコン互換 8バイト ポーズパケット
+    if (size >= 8) {
+        const uint8_t tid = data[0];
+        if (tid != 0 && tid != g_receiver_id) {
+            return; // 他機宛
+        }
+        Pose pose;
+        pose.target_id = tid;
+        pose.yaw = static_cast<std::int16_t>(data[1] | (data[2] << 8));
+        pose.pitch = static_cast<std::int16_t>(data[3] | (data[4] << 8));
+        pose.speed = static_cast<std::int16_t>(data[5] | (data[6] << 8));
+        pose.laser = data[7];
+        pose.rssi = rssi;
+
+        if (g_pose_handler) {
+            g_pose_handler(pose);
+        }
+        return;
     }
-    return ESP_OK;
+
+    ESP_LOGD(kTag, "Unknown packet size=%d ignored", size);
 }
 
 tl::expected<void, esp_err_t> wifi_init_fixed_channel(int ch)
 {
-    // esp_netif / event loop は M5.begin 等で既に上がっている可能性がある。
-    // 二重初期化の ESP_ERR_INVALID_STATE は許容する。
     esp_err_t e = esp_netif_init();
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) return tl::unexpected(e);
     e = esp_event_loop_create_default();
@@ -78,16 +109,13 @@ tl::expected<void, esp_err_t> wifi_init_fixed_channel(int ch)
     if ((e = esp_wifi_set_storage(WIFI_STORAGE_RAM)) != ESP_OK) return tl::unexpected(e);
     if ((e = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK) return tl::unexpected(e);
     if ((e = esp_wifi_start()) != ESP_OK) return tl::unexpected(e);
-    // 混雑モードで一旦ロックしてから信道固定 (M5Stack hal_espnow と同手順)。
-    // AP には connect しない — 固定チャネルを保つため。
+
     esp_wifi_set_promiscuous(true);
     if ((e = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE)) != ESP_OK) return tl::unexpected(e);
     esp_wifi_set_promiscuous(false);
     return {};
 }
 
-// WiFi(固定チャネル) + esp-now を一度だけ初期化する (送受で共有)。M5Stack 公式
-// hal_espnow と同一設定 (生パケット互換: forward 無効・data 受信有効)。
 tl::expected<void, esp_err_t> ensure_transport(int ch)
 {
     if (g_transport_up) {
@@ -97,21 +125,35 @@ tl::expected<void, esp_err_t> ensure_transport(int ch)
         }
         return {};
     }
-    espnow_storage_init();
+
     if (auto r = wifi_init_fixed_channel(ch); !r) {
         ESP_LOGE(kTag, "wifi init failed: %s", esp_err_to_name(r.error()));
         return r;
     }
-    espnow_config_t ec = ESPNOW_INIT_CONFIG_DEFAULT();
-    ec.forward_enable = false;
-    ec.forward_switch_channel = false;
-    ec.send_retry_num = 5;
-    ec.receive_enable.forward = false;
-    ec.receive_enable.data = true;
-    if (esp_err_t e = espnow_init(&ec); e != ESP_OK) {
-        ESP_LOGE(kTag, "espnow_init failed: %s", esp_err_to_name(e));
+
+    esp_err_t e = esp_now_init();
+    if (e != ESP_OK) {
+        ESP_LOGE(kTag, "esp_now_init failed: %s", esp_err_to_name(e));
         return tl::unexpected(e);
     }
+
+    e = esp_now_register_recv_cb(on_native_recv);
+    if (e != ESP_OK) {
+        ESP_LOGE(kTag, "esp_now_register_recv_cb failed: %s", esp_err_to_name(e));
+        return tl::unexpected(e);
+    }
+
+    // ブロードキャストピアを登録
+    esp_now_peer_info_t peer = {};
+    peer.channel = ch;
+    peer.ifidx = WIFI_IF_STA;
+    peer.encrypt = false;
+    std::memcpy(peer.peer_addr, s_broadcast_mac, ESP_NOW_ETH_ALEN);
+    e = esp_now_add_peer(&peer);
+    if (e != ESP_OK && e != ESP_ERR_ESPNOW_EXIST) {
+        ESP_LOGW(kTag, "esp_now_add_peer broadcast failed: %s", esp_err_to_name(e));
+    }
+
     g_transport_up = true;
     g_transport_channel = ch;
     return {};
@@ -119,20 +161,25 @@ tl::expected<void, esp_err_t> ensure_transport(int ch)
 
 }  // namespace
 
-tl::expected<void, esp_err_t> start(const ReceiverConfig& cfg, PoseHandler on_pose)
+tl::expected<void, esp_err_t> start(const ReceiverConfig& cfg, PoseHandler on_pose, BeatHandler on_beat)
 {
     const int ch = std::clamp<int>(cfg.channel, 1, 13);
     g_receiver_id = cfg.receiver_id;
-    g_handler = std::move(on_pose);
+    g_pose_handler = std::move(on_pose);
+    g_beat_handler = std::move(on_beat);
 
-    ESP_LOGI(kTag, "ESP-NOW remote receiver: channel=%d receiver_id=%u", ch, g_receiver_id);
+    ESP_LOGI(kTag, "ESP-NOW receiver: channel=%d receiver_id=%u", ch, g_receiver_id);
     if (auto r = ensure_transport(ch); !r) return r;
-    espnow_set_config_for_data_type(ESPNOW_DATA_TYPE_DATA, true, on_recv);
 
     std::uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_EFUSE_FACTORY);
-    ESP_LOGI(kTag, "listening as " MACSTR " on channel %d (id %u)", MAC2STR(mac), ch, g_receiver_id);
+    ESP_LOGI(kTag, "[SC:BOOT] listening as " MACSTR " on channel %d (id %u)", MAC2STR(mac), ch, g_receiver_id);
     return {};
+}
+
+void set_beat_handler(BeatHandler on_beat)
+{
+    g_beat_handler = std::move(on_beat);
 }
 
 tl::expected<void, esp_err_t> start_sender(const SenderConfig& cfg)
@@ -140,7 +187,7 @@ tl::expected<void, esp_err_t> start_sender(const SenderConfig& cfg)
     const int ch = std::clamp<int>(cfg.channel, 1, 13);
     g_send_target_id = cfg.target_id;
 
-    ESP_LOGI(kTag, "ESP-NOW remote sender: channel=%d target_id=%u", ch, g_send_target_id);
+    ESP_LOGI(kTag, "ESP-NOW sender: channel=%d target_id=%u", ch, g_send_target_id);
     if (auto r = ensure_transport(ch); !r) return r;
     g_sender_ready = true;
 
@@ -163,9 +210,7 @@ esp_err_t send(std::int16_t yaw, std::int16_t pitch, std::int16_t speed, std::ui
     pkt[5] = static_cast<std::uint8_t>(speed & 0xFF);
     pkt[6] = static_cast<std::uint8_t>((speed >> 8) & 0xFF);
     pkt[7] = laser;
-    espnow_frame_head_t fh = ESPNOW_FRAME_CONFIG_DEFAULT();
-    return espnow_send(ESPNOW_DATA_TYPE_DATA, ESPNOW_ADDR_BROADCAST, pkt, sizeof(pkt), &fh,
-                       pdMS_TO_TICKS(100));
+    return esp_now_send(s_broadcast_mac, pkt, sizeof(pkt));
 }
 
 }  // namespace stackchan::espnow

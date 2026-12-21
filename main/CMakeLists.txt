@@ -3,13 +3,9 @@ set(_main_priv_reqs
     crash_report
     scs_servo
     avatar
-    conversation
     config_service
     wifi_config_service
     jtts
-    telegram
-    espressif__esp_audio_codec
-    espressif__esp-sr
     json
     M5Unified
     m5gfx
@@ -22,7 +18,6 @@ set(_main_priv_reqs
     esp_event
     app_update
     lwip
-    espnow_poc
     espnow_remote
     flash_layout
 )
@@ -36,14 +31,12 @@ set(_main_priv_reqs
 set(_main_srcs
     "ap_screen.cpp"
     "app_main.cpp"
-    "asr_probe.cpp"
     "atom_status.cpp"
-    "audio_codec.cpp"
     "battery.cpp"
+    "beat_dance_controller.cpp"
     "camera_service.cpp"
     "dance.cpp"
     "dance_storage.cpp"
-    "dance_poc.cpp"
     "captive_portal.cpp"
     "chunk_player.cpp"
     "demo_loop.cpp"
@@ -67,22 +60,6 @@ set(_main_srcs
     "sano_bench.cpp"
     "wifi_sta.cpp"
 )
-if(CONFIG_STACKCHAN_CONVERSATION_ENABLED)
-    list(APPEND _main_srcs "conversation_task.cpp")
-endif()
-if(CONFIG_STACKCHAN_AUDIO_STREAM_ENABLED)
-    list(APPEND _main_srcs "audio_stream_sink.cpp")
-endif()
-if(CONFIG_STACKCHAN_WIFI_AUDIO_ENABLED)
-    list(APPEND _main_srcs "wifi_audio.cpp")
-endif()
-
-# quirc (QR decoder) is only needed when the camera driver is compiled in.
-# Same gating as components/board/CMakeLists.txt — keeps atoms3r builds free
-# of the managed component download.
-if(CONFIG_STACKCHAN_CAMERA_ENABLED)
-    list(APPEND _main_priv_reqs espressif__quirc)
-endif()
 
 idf_component_register(
     SRCS ${_main_srcs}

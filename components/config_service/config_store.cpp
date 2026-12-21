@@ -155,9 +155,13 @@ DeviceConfig load()
         std::uint8_t op_mode = 0;
         if (nvs_get_u8(h, registry::find("operation-mode")->nvs_key, &op_mode) ==
             ESP_ERR_NVS_NOT_FOUND) {
+#if defined(CONFIG_STACKCHAN_ESPNOW_REMOTE_ENABLED)
+            cfg.operation_mode = OperationMode::EspNowRemote;
+#else
             if (cfg.openai_enabled)         cfg.operation_mode = OperationMode::Conversation;
             else if (cfg.jtts_idle_enabled) cfg.operation_mode = OperationMode::JttsRandom;
             else                            cfg.operation_mode = OperationMode::MicLipSync;
+#endif
         }
     }
     nvs_close(h);

@@ -45,15 +45,13 @@
 #include "i2c_dump.hpp"
 #include "led_task.hpp"
 #include "mic_lip_sync_task.hpp"
-#include "asr_probe.hpp"
 #include <flash_layout/flash_layout.hpp>
 #include <config_service/ota.hpp>
 #include <wifi_config_service/release_ota.hpp>
 #include "qr_task.hpp"
 #include "render_task.hpp"
 #include "dance.hpp"
-#include "dance_poc.hpp"
-#include "espnow_poc/espnow_poc.hpp"
+#include "beat_dance_controller.hpp"
 #include "espnow_remote/espnow_remote.hpp"
 #include "screens.hpp"
 #include "servo_limits.hpp"
@@ -92,9 +90,7 @@ constexpr bool kLedTaskDisabledForDebug = false;
 stackchan::app::SharedState* g_state = nullptr;
 stackchan::app::RenderTaskArgs* g_render_args = nullptr;
 stackchan::app::ServoTaskArgs* g_servo_args = nullptr;
-#if CONFIG_STACKCHAN_CONVERSATION_ENABLED
-stackchan::app::ConversationTaskArgs* g_conversation_args = nullptr;
-#endif
+
 stackchan::app::LedTaskArgs* g_led_args = nullptr;
 
 // LT timekeeper snapshot for HTTP GET /api/lt/status. Plain atomics read —
@@ -275,33 +271,7 @@ extern "C" void app_main()
     // window. Ownership lives here — conv-task only reads from these buffers
     // and never frees them. nullptr on failure → conv-task disables itself
     // cleanly, the rest of the firmware keeps running.
-#if CONFIG_STACKCHAN_CONVERSATION_ENABLED
-    std::array<std::int16_t*, stackchan::app::kConversationSegmentBuffers> g_conv_seg_buf{};
-    {
-        bool all_ok = true;
-        for (auto& buf : g_conv_seg_buf) {
-            buf = static_cast<std::int16_t*>(heap_caps_malloc(
-                stackchan::app::kConversationSegmentSamples * sizeof(std::int16_t),
-                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-            if (buf == nullptr) {
-                all_ok = false;
-            }
-        }
-        if (all_ok) {
-            const std::size_t largest =
-                heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            ESP_LOGI(kTag,
-                     "seg_buf reserved early: %ux%u B internal (largest now=%u B)",
-                     static_cast<unsigned>(stackchan::app::kConversationSegmentBuffers),
-                     static_cast<unsigned>(stackchan::app::kConversationSegmentSamples *
-                                           sizeof(std::int16_t)),
-                     static_cast<unsigned>(largest));
-        } else {
-            ESP_LOGE(kTag,
-                     "failed to reserve seg_buf at boot — conversation will be disabled");
-        }
-    }
-#endif // CONFIG_STACKCHAN_CONVERSATION_ENABLED
+
 
     // Diagnostic register dump of the internal-I2C chips (AXP2101 / AW9523 /
     // PY32). Read-only; needed for debugging the recurring "LCD backlight off
@@ -325,25 +295,18 @@ extern "C" void app_main()
     }
     static stackchan::config::DeviceConfig cfg = stackchan::config::load();
 
-#if defined(CONFIG_STACKCHAN_ESPNOW_POC)
-    // [ESP-NOW PoC] 通常起動をスキップし、M5Stack 公式 Stack-chan 互換の ESP-NOW
-    // 送受信だけ走らせる。固定チャネル + AP 非接続が前提なので通常 WiFi と排他。
-    // NVS 初期化済み (espnow_storage が要求)。
-    stackchan::app::espnow_poc_run();
-    ESP_LOGW(kTag, "ESP-NOW PoC mode active — normal app startup skipped");
-    for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
-#endif
-
-#if defined(CONFIG_STACKCHAN_ASR_ENABLED)
-    const bool asr_mode = (cfg.operation_mode == stackchan::config::OperationMode::AsrLocal);
-#else
-    const bool asr_mode = false;
-#endif
+    constexpr bool asr_mode = false;
 
     // ESP-NOW リモコン受信モード: WiFi を固定チャネル (AP 非接続) で使うため、
     // httpd / 会話 / wifi_audio / STA 接続待ちの各タスクを起動しない。頭部は
     // 受信ポーズが servo 目標角へ書き込んで動かす (servo タスク自体は通常起動)。
 #if defined(CONFIG_STACKCHAN_ESPNOW_REMOTE_ENABLED)
+    // Slim Beat Dance build has Conversation removed; promote stale NVS Conversation mode
+    // straight into EspNowRemote so existing devices boot directly into Beat Dance mode.
+    if (cfg.operation_mode == stackchan::config::OperationMode::Conversation) {
+        ESP_LOGI(kTag, "Promoting Conversation mode -> EspNowRemote (Beat Dance build)");
+        cfg.operation_mode = stackchan::config::OperationMode::EspNowRemote;
+    }
     const bool espnow_mode = (cfg.operation_mode == stackchan::config::OperationMode::EspNowRemote);
     const bool espnow_sender_mode =
         (cfg.operation_mode == stackchan::config::OperationMode::EspNowSender);
@@ -710,12 +673,7 @@ extern "C" void app_main()
     // exclusive — both saturate the radio/CPU and running them together
     // makes streaming playback choppy. Pass the conversation-enabled flag
     // so the sink refuses `begin` while voice chat is on.
-#if CONFIG_STACKCHAN_AUDIO_STREAM_ENABLED
-    stackchan::app::diag_heap("pre-audio_stream");
-    stackchan::app::audio_stream::start(*g_state, cfg.openai_enabled);
-#else
-    ESP_LOGI(kTag, "audio_stream: disabled at compile time (slim build)");
-#endif
+
 
     // cores3 の DMA 対応内部RAM は BLE + WiFi + httpd + ディスプレイ + AFE + マイク
     // I2S DMA を同時に賄えない (mic の 512B DMA が取れず失敗)。ASR モードでは BLE を
@@ -808,14 +766,7 @@ extern "C" void app_main()
 
     // Wi-Fi live audio (RTP/L16 today). Like the BLE sink, mutually exclusive
     // with the conversation backend, so it self-disables when voice chat is on.
-#if CONFIG_STACKCHAN_WIFI_AUDIO_ENABLED
-    if (!espnow_any) {
-        stackchan::app::diag_heap("pre-wifi_audio");
-        stackchan::app::wifi_audio::start(*g_state, cfg.openai_enabled, cfg.rtp_audio_enabled);
-    }
-#else
-    ESP_LOGI(kTag, "wifi_audio: disabled at compile time (slim build)");
-#endif
+
 
     // Mic / loopback sanity check at startup — DISABLED. Calling
     // M5.Mic.record here reconfigures the shared I2S_NUM_1 peripheral
@@ -879,46 +830,7 @@ extern "C" void app_main()
     }
     stackchan::board::Si12tTouch* const head_touch = board.touch_sensor();
 
-    // API key + provider: pick whichever backend the user configured. The
-    // openai_enabled flag still acts as a master "conversation off" switch
-    // regardless of provider; turning it off keeps both keys in NVS.
-    const char* api_key = "";
-    const char* xiaozhi_url = "";
-    const char* xiaozhi_token = "";
-    if (!cfg.openai_enabled) {
-        ESP_LOGI(kTag, "Conversation disabled by configuration");
-    } else if (cfg.provider == stackchan::config::Provider::Gemini) {
-        if (!cfg.gemini_api_key.empty()) {
-            api_key = cfg.gemini_api_key.c_str();
-        }
-        ESP_LOGI(kTag, "provider=Gemini Live, key=%s",
-                 api_key[0] ? "set" : "empty");
-    } else if (cfg.provider == stackchan::config::Provider::XiaoZhi) {
-        // XiaoZhi is keyed by its server URL; the token is optional.
-        xiaozhi_url = cfg.xiaozhi_url.c_str();
-        xiaozhi_token = cfg.xiaozhi_token.c_str();
-        ESP_LOGI(kTag, "provider=XiaoZhi, url=%s token=%s",
-                 xiaozhi_url[0] ? "set" : "empty", xiaozhi_token[0] ? "set" : "empty");
-    } else {
-        if (!cfg.openai_api_key.empty()) {
-            api_key = cfg.openai_api_key.c_str();
-        } else {
-            api_key = CONFIG_STACKCHAN_OPENAI_API_KEY;
-        }
-        ESP_LOGI(kTag, "provider=OpenAI Realtime, key=%s",
-                 api_key[0] ? "set" : "empty");
-    }
 
-#if CONFIG_STACKCHAN_CONVERSATION_ENABLED
-    g_conversation_args = new stackchan::app::ConversationTaskArgs{
-        .state = g_state, .api_key = api_key, .provider = cfg.provider, .touch = head_touch,
-        .xiaozhi_url = xiaozhi_url, .xiaozhi_token = xiaozhi_token,
-        .system_prompt = cfg.system_prompt.c_str(),
-        .extra_headers = cfg.conv_extra_headers.c_str(),
-        .seg_buf = g_conv_seg_buf};
-#else
-    (void)api_key; (void)xiaozhi_url; (void)xiaozhi_token;
-#endif
 
     // Overlay screen stack: SoftAP QR screen + the per-board settings UI
     // flavour (device_ui on touch boards, atom_status on button-only ones —
@@ -977,9 +889,13 @@ extern "C" void app_main()
                          p.target_id, p.yaw, p.pitch, p.speed, p.laser, p.rssi, yaw_deg, pitch_deg);
             }
         };
+        stackchan::app::beat_dance::start(*g_state, limits);
+        auto beat_handler = [](const beat_dance_packet_t& pkt, std::int8_t rssi) {
+            stackchan::app::beat_dance::on_packet(pkt, rssi);
+        };
         const stackchan::espnow::ReceiverConfig ec{.channel = cfg.espnow_channel,
                                                    .receiver_id = cfg.espnow_receiver_id};
-        if (auto r = stackchan::espnow::start(ec, handler); !r) {
+        if (auto r = stackchan::espnow::start(ec, handler, beat_handler); !r) {
             ESP_LOGE(kTag, "ESP-NOW receiver failed to start: %s", esp_err_to_name(r.error()));
         } else {
             ESP_LOGI(kTag, "ESP-NOW remote receiver active (channel=%u id=%u)",
@@ -1029,13 +945,7 @@ extern "C" void app_main()
     // so the two never contend for the bus. Gated by Kconfig so the AtomS3
     // (no-PSRAM) slim profile drops the whole TLS / WebSocket / assistant
     // PCM ring stack at compile time.
-#if CONFIG_STACKCHAN_CONVERSATION_ENABLED
-    if (!espnow_any) {
-        stackchan::app::start_conversation_task(*g_conversation_args);
-    }
-#else
-    ESP_LOGI(kTag, "conversation: disabled at compile time (slim build)");
-#endif
+
 
     // Mic-driven lip sync. Activates only when BOTH the conversation backend
     // AND the jtts idle babble are off — that way nothing else is driving
@@ -1199,11 +1109,6 @@ extern "C" void app_main()
         }
     }
 
-    // ASR モードの AFE 生成は httpd (+ HMM ボイス) の後まで遅延 — httpd が先に
-    // 12 KiB 連続ブロックを取れるようにするため。タスク スタックは PSRAM。
-    if (asr_mode) {
-        asr_probe_run(*g_state);
-    }
 
     // ダンス エンジン: 音声同期でサーボを駆動する。マイク/スピーカーを占有する
     // ASR や、頭部を外部制御する ESP-NOW とは排他 (通常モードのみ)。トリガは
