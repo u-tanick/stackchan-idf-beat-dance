@@ -616,12 +616,17 @@ extern "C" void app_main()
         g_state->set_lt_config(cfg.lt_config_json);
     }
     g_state->battery.gauge_enabled.store(cfg.battery_gauge_enabled, std::memory_order_relaxed);
-    // LED state: replay the persisted values so the strip lights up the same
-    // way it did before the reboot. NVS-missing → DeviceConfig's struct
-    // defaults (gradient @ ~10%) so a fresh-install device still glows.
-    g_state->led.mode.store(cfg.led_mode, std::memory_order_relaxed);
-    g_state->led.color.store(cfg.led_color, std::memory_order_relaxed);
-    g_state->led.brightness.store(cfg.led_brightness, std::memory_order_relaxed);
+    // LED state: in Beat Dance (ESP-NOW) mode, start completely OFF (0,0,0) so
+    // the LED bar never flashes rainbow/ambient on boot before sound/beats arrive.
+    if (espnow_mode) {
+        g_state->led.mode.store(0u, std::memory_order_relaxed);
+        g_state->led.color.store(0u, std::memory_order_relaxed);
+        g_state->led.brightness.store(0u, std::memory_order_relaxed);
+    } else {
+        g_state->led.mode.store(cfg.led_mode, std::memory_order_relaxed);
+        g_state->led.color.store(cfg.led_color, std::memory_order_relaxed);
+        g_state->led.brightness.store(cfg.led_brightness, std::memory_order_relaxed);
+    }
     g_state->led.gradient_period_ds.store(
         cfg.led_gradient_period_ds == 0 ? 1 : cfg.led_gradient_period_ds,
         std::memory_order_relaxed);

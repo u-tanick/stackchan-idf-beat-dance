@@ -25,6 +25,79 @@ constexpr const char* kTag = "board";
 // M5 Stack-chan back-panel NeoPixel count. (BSP exposes setLedCount but doesn't
 // hardcode this — the physical strip is 12.)
 constexpr std::uint8_t kM5LedCount = 12;
+
+// Drives both the M5 Stack-chan base 12-LED PY32 NeoPixel bar (I2C 0x6F,
+// dirty-checked so 0 I2C traffic when idle/OFF) and an optional CoreS3 GPIO9
+// Nekomimi WS2812 strip simultaneously.
+class DualM5LedStrip final : public LedStrip {
+public:
+    DualM5LedStrip(Py32Expander& expander, std::uint8_t py32_count, int nekomimi_gpio) noexcept
+        : py32_{expander, py32_count}, nekomimi_{nekomimi_gpio}
+    {
+    }
+
+    tl::expected<void, Error> begin() override
+    {
+        auto r1 = py32_.begin();
+        if (!r1) {
+            ESP_LOGW(kTag, "PY32 12-LED bar begin failed: %d", static_cast<int>(r1.error()));
+        } else {
+            py32_ok_ = true;
+        }
+        auto r2 = nekomimi_.begin();
+        if (!r2) {
+            ESP_LOGW(kTag, "GPIO9 nekomimi strip begin failed: %d", static_cast<int>(r2.error()));
+        } else {
+            nekomimi_ok_ = true;
+        }
+        if (!py32_ok_ && !nekomimi_ok_) return r1;
+        return {};
+    }
+
+    void clear() noexcept override
+    {
+        py32_.clear();
+        nekomimi_.clear();
+    }
+
+    void fill(std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept override
+    {
+        py32_.fill(r, g, b);
+        nekomimi_.fill(r, g, b);
+    }
+
+    void set(std::size_t index, std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept override
+    {
+        py32_.set(index, r, g, b);
+        if (nekomimi_.size() > 0 && py32_.size() > 0) {
+            nekomimi_.set(index, r, g, b);
+            if (index + py32_.size() < nekomimi_.size()) {
+                nekomimi_.set(index + py32_.size(), r, g, b);
+            }
+        }
+    }
+
+    tl::expected<void, Error> show() override
+    {
+        tl::expected<void, Error> res{};
+        if (py32_ok_) {
+            res = py32_.show();
+        }
+        if (nekomimi_ok_) {
+            auto r2 = nekomimi_.show();
+            if (!py32_ok_) res = r2;
+        }
+        return res;
+    }
+
+    std::size_t size() const noexcept override { return py32_.size(); }
+
+private:
+    Py32LedStrip py32_;
+    NekomimiLedStrip nekomimi_;
+    bool py32_ok_ = false;
+    bool nekomimi_ok_ = false;
+};
 } // namespace
 
 class Board::Impl {
@@ -45,6 +118,14 @@ public:
         // this one. StopWatch (C152) has no nekomimi wiring at all — leave
         // led_ as nullptr so app_main / led_task null-check naturally.
         if (kind_ == BoardKind::StopWatch) {
+            return;
+        }
+        if (kind_ == BoardKind::M5Base && expander_) {
+            // M5 Stack-chan base: drive the built-in 12-LED PY32 back-panel bar
+            // (0x6F, dirty-checked for 0 I2C load when OFF) AND optional GPIO9
+            // nekomimi strip simultaneously.
+            led_ = std::make_unique<DualM5LedStrip>(*expander_, kM5LedCount,
+                                                    NekomimiLedStrip::kDataGpioCoreS3);
             return;
         }
         const int gpio = (kind_ == BoardKind::AtomNyan)
@@ -221,7 +302,8 @@ tl::expected<Board, Error> Board::begin()
     }
     ESP_LOGI(kTag, "board initialized: kind=%s (servo power: OFF, leds: %s)",
              kind == BoardKind::M5Base ? "M5Base" : "TakaoBase",
-             led != nullptr ? "ready" : "none");
+             led == nullptr ? "none"
+                            : (kind == BoardKind::M5Base ? "PY32(12)+GPIO9(18) ready" : "GPIO9(18) ready"));
     return board;
 }
 

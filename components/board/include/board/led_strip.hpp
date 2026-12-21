@@ -66,10 +66,14 @@ public:
 private:
     Py32Expander* expander_;
     std::uint8_t count_;
+    bool pushed_once_ = false;
     // 2 bytes per LED stored as RGB565 little-endian (= [lo, hi]). The PY32
     // firmware itself converts to WS2812 GRB on the wire; the host stays in
     // 565 LE. See docs/py32_ioexpander.md §6 for the bit layout.
     std::array<std::uint8_t, Py32Expander::kMaxLeds * 2> buf_{};
+    // Last buffer latched to PY32 — lets show() skip redundant I2C bursts when
+    // unchanged (0 Hz I2C bus load while LEDs are idle/OFF).
+    std::array<std::uint8_t, Py32Expander::kMaxLeds * 2> last_buf_{};
 };
 
 } // namespace stackchan::board

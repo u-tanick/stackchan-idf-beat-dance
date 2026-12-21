@@ -3,6 +3,8 @@
 
 #include "board/led_strip.hpp"
 
+#include <cstring>
+
 namespace stackchan::board {
 
 namespace {
@@ -20,6 +22,7 @@ inline void pack_rgb565_le(std::uint8_t* out, std::uint8_t r, std::uint8_t g, st
 
 tl::expected<void, Error> Py32LedStrip::begin()
 {
+    pushed_once_ = false;
     if (auto r = expander_->set_led_count(count_); !r) return r;
     clear();
     return show();
@@ -45,8 +48,15 @@ void Py32LedStrip::set(std::size_t index, std::uint8_t r, std::uint8_t g, std::u
 
 tl::expected<void, Error> Py32LedStrip::show()
 {
+    const std::size_t n_bytes = static_cast<std::size_t>(count_) * 2;
+    if (pushed_once_ && std::memcmp(buf_.data(), last_buf_.data(), n_bytes) == 0) {
+        return {};
+    }
     if (auto r = expander_->write_led_colors(buf_.data(), count_); !r) return r;
-    return expander_->refresh_leds();
+    if (auto r = expander_->refresh_leds(); !r) return r;
+    std::memcpy(last_buf_.data(), buf_.data(), n_bytes);
+    pushed_once_ = true;
+    return {};
 }
 
 } // namespace stackchan::board
