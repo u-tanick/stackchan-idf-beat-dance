@@ -36,6 +36,7 @@ struct TelepresenceFrameInput {
     HandMode hand_mode = HandMode::Idle;
     float hand_energy = 0.0f;
     float beat_bpm = 120.0f;
+    std::uint32_t hand_trigger_seq = 0;
 
     std::uint32_t drum_hit_seq = 0;
     std::int8_t drum_hit_side = 0; // -1 = left, +1 = right, 0 = both
@@ -88,6 +89,9 @@ private:
     float swing_phase_ = 0.0f;
 
     std::uint32_t last_frame_ms_ = 0;
+    std::uint32_t last_hand_trigger_seq_ = 0;
+    std::uint32_t banzai_launch_ms_ = 0;
+    bool banzai_launching_ = false;
     std::uint32_t last_drum_seq_ = 0;
     std::uint32_t last_sparkle_seq_ = 0;
 

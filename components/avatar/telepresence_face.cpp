@@ -326,7 +326,21 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
                                         0.005f, 0.12f);
     last_frame_ms_ = now_ms;
 
-    // 1. Trigger drum bounce / sparkle bursts on sequence edges
+    // 1. Trigger Banzai re-launch, drum bounce, and sparkle bursts on sequence edges
+    if (in.hand_trigger_seq != last_hand_trigger_seq_) {
+        last_hand_trigger_seq_ = in.hand_trigger_seq;
+        banzai_launch_ms_ = now_ms;
+        banzai_launching_ = true;
+        // Snap immediately back to the lower Idle rest pose so consecutive Voice/Crash
+        // taps (e.g. ONE! -> TWO! -> THREE!) visibly shoot upward fresh every time!
+        lh_x_ = 104.0f;
+        lh_y_ = 212.0f;
+        lh_ang_ = -0.26f;
+        rh_x_ = 216.0f;
+        rh_y_ = 212.0f;
+        rh_ang_ = +0.26f;
+        hand_scale_ = 1.0f;
+    }
     if (in.drum_hit_seq != last_drum_seq_) {
         last_drum_seq_ = in.drum_hit_seq;
         const float pop = std::clamp(0.45f + 0.55f * in.drum_hit_vel, 0.4f, 1.0f);
@@ -583,28 +597,55 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
     if (rh_drum_pop_ < 0.02f) rh_drum_pop_ = 0.0f;
 
     // Default Idle 👐 pose: tilted slightly outward (±15 deg), resting gently below mouth
-    float tgt_lx = 104.0f, tgt_ly = 212.0f + breath * 1.4f, tgt_la = -0.26f - breath_phase * 0.05f;
-    float tgt_rx = 216.0f, tgt_ry = 212.0f + breath * 1.4f, tgt_ra = +0.26f + breath_phase * 0.05f;
+    constexpr float kIdleLx = 104.0f, kIdleRx = 216.0f, kIdleY = 212.0f, kIdleAng = 0.26f;
+    float tgt_lx = kIdleLx, tgt_ly = kIdleY + breath * 1.4f, tgt_la = -kIdleAng - breath_phase * 0.05f;
+    float tgt_rx = kIdleRx, tgt_ry = kIdleY + breath * 1.4f, tgt_ra = +kIdleAng + breath_phase * 0.05f;
     float tgt_scale = 1.0f;
     float hand_alpha = 0.28f;
+    bool direct_banzai_rise = false;
 
     switch (in.hand_mode) {
     case HandMode::Banzai: {
-        // Both open palms shoot joyfully UP beside the face, clear of eyes, edges, HUD & bubble!
-        const float pump = std::fabs(std::sin(swing_phase_ * 2.0f));
-        tgt_lx = 40.0f - pump * 2.5f;
-        tgt_ly = 110.0f - pump * 12.0f;
-        tgt_la = -0.28f - pump * 0.12f;
+        // Phase A (0..180ms): crisp ease-out upward launch from lower Idle rest pose,
+        // sweeping slightly outward around mouth/eyes so consecutive presses shoot up fresh!
+        // Phase B (>180ms): joyful energetic pump at raised Banzai peak.
+        constexpr std::uint32_t kRiseMs = 180u;
+        const std::uint32_t elapsed = now_ms - banzai_launch_ms_;
+        if (banzai_launching_ && elapsed < kRiseMs) {
+            const float t = static_cast<float>(elapsed) / static_cast<float>(kRiseMs);
+            const float inv = 1.0f - t;
+            const float ease = 1.0f - inv * inv * inv; // cubic ease-out
+            const float arc_out = std::sin(t * kPi) * 10.0f;
+            const float overshoot = std::sin(t * kPi) * 5.0f;
 
-        tgt_rx = 280.0f + pump * 2.5f;
-        tgt_ry = 110.0f - pump * 12.0f;
-        tgt_ra = +0.28f + pump * 0.12f;
-        tgt_scale = 0.96f;
-        hand_alpha = 0.42f;
+            lh_x_ = kIdleLx + (40.0f - kIdleLx) * ease - arc_out;
+            lh_y_ = kIdleY + (104.0f - kIdleY) * ease - overshoot;
+            lh_ang_ = -kIdleAng + (-0.34f + kIdleAng) * ease;
+
+            rh_x_ = kIdleRx + (280.0f - kIdleRx) * ease + arc_out;
+            rh_y_ = kIdleY + (104.0f - kIdleY) * ease - overshoot;
+            rh_ang_ = +kIdleAng + (+0.34f - kIdleAng) * ease;
+
+            hand_scale_ = 1.0f + (0.96f - 1.0f) * ease;
+            direct_banzai_rise = true;
+        } else {
+            banzai_launching_ = false;
+            const float pump = std::fabs(std::sin(swing_phase_ * 2.0f));
+            tgt_lx = 40.0f - pump * 2.5f;
+            tgt_ly = 110.0f - pump * 12.0f;
+            tgt_la = -0.28f - pump * 0.12f;
+
+            tgt_rx = 280.0f + pump * 2.5f;
+            tgt_ry = 110.0f - pump * 12.0f;
+            tgt_ra = +0.28f + pump * 0.12f;
+            tgt_scale = 0.96f;
+            hand_alpha = 0.42f;
+        }
         break;
     }
     case HandMode::DrumBounce:
     case HandMode::Swing: {
+        banzai_launching_ = false;
         const float sw = std::sin(swing_phase_);
         const float bob = std::fabs(std::cos(swing_phase_));
         const float amp = 0.35f + 0.65f * energy;
@@ -624,6 +665,7 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
     }
     case HandMode::Idle:
     default: {
+        banzai_launching_ = false;
         // Even in idle, honor momentary drum pops if the user taps a pad while stopped
         tgt_lx -= lh_drum_pop_ * 10.0f;
         tgt_rx += rh_drum_pop_ * 10.0f;
@@ -636,13 +678,15 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
     }
     }
 
-    lh_x_       += (tgt_lx - lh_x_) * hand_alpha;
-    lh_y_       += (tgt_ly - lh_y_) * hand_alpha;
-    lh_ang_     += (tgt_la - lh_ang_) * hand_alpha;
-    rh_x_       += (tgt_rx - rh_x_) * hand_alpha;
-    rh_y_       += (tgt_ry - rh_y_) * hand_alpha;
-    rh_ang_     += (tgt_ra - rh_ang_) * hand_alpha;
-    hand_scale_ += (tgt_scale - hand_scale_) * 0.30f;
+    if (!direct_banzai_rise) {
+        lh_x_       += (tgt_lx - lh_x_) * hand_alpha;
+        lh_y_       += (tgt_ly - lh_y_) * hand_alpha;
+        lh_ang_     += (tgt_la - lh_ang_) * hand_alpha;
+        rh_x_       += (tgt_rx - rh_x_) * hand_alpha;
+        rh_y_       += (tgt_ry - rh_y_) * hand_alpha;
+        rh_ang_     += (tgt_ra - rh_ang_) * hand_alpha;
+        hand_scale_ += (tgt_scale - hand_scale_) * 0.30f;
+    }
 
     // Screen-left hand has dir_sign = -1 (thumb points right/inward), screen-right has +1 (thumb points left/inward)
     draw_cartoon_hand(canvas, lh_x_, lh_y_, lh_ang_, hand_scale_, -1, fg, bg);

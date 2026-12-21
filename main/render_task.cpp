@@ -260,6 +260,8 @@ void render_task_entry(void* arg)
             fin.mouth_open = args.state->face.mouth_open.load(std::memory_order_relaxed);
             fin.gaze_h = args.state->face.gaze_target_h.load(std::memory_order_relaxed);
             fin.gaze_v = args.state->face.gaze_target_v.load(std::memory_order_relaxed);
+            fin.hand_trigger_seq =
+                args.state->face.hand_trigger_seq.load(std::memory_order_acquire);
             fin.hand_mode = static_cast<avatar::HandMode>(
                 args.state->face.hand_mode.load(std::memory_order_relaxed));
             fin.hand_energy = args.state->face.hand_energy.load(std::memory_order_relaxed);

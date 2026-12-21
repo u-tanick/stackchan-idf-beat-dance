@@ -99,6 +99,9 @@ public:
         std::atomic<float> hand_energy{0.0f};
         // Current tempo [BPM] for rhythmic hand swing speed.
         std::atomic<float> beat_bpm{120.0f};
+        // Incremented on each Banzai trigger (Voice one-shot / Crash) so consecutive
+        // presses immediately re-launch the hands upward from the bottom Idle rest pose.
+        std::atomic<std::uint32_t> hand_trigger_seq{0};
         // Incremented on each drum hit (side: -1 = left, +1 = right, 0 = both).
         std::atomic<std::uint32_t> drum_hit_seq{0};
         std::atomic<std::int8_t> drum_hit_side{0};

@@ -111,6 +111,7 @@ void beat_dance_task(void*)
     std::uint32_t last_pad_servo_ms = 0;
     std::uint32_t nod_return_at_ms = 0;
     std::uint32_t shout_until_ms = 0;
+    std::uint32_t happy_until_ms = 0;
     std::uint32_t banzai_until_ms = 0;
     std::uint32_t drum_bounce_until_ms = 0;
     std::uint32_t last_sparkle_ms = 0;
@@ -118,6 +119,13 @@ void beat_dance_task(void*)
     std::uint32_t rx_count = 0;
     int hand_side_toggle = 1;
     bool is_idle = true;
+
+    auto trigger_banzai = [&](std::uint32_t ts, std::uint32_t duration_ms) {
+        banzai_until_ms = ts + duration_ms;
+        g_state->face.hand_mode.store(static_cast<std::uint8_t>(avatar::HandMode::Banzai),
+                                      std::memory_order_relaxed);
+        g_state->face.hand_trigger_seq.fetch_add(1u, std::memory_order_release);
+    };
 
     auto emit_drum_hand = [&](std::int8_t side, float vel) {
         g_state->face.drum_hit_side.store(side, std::memory_order_relaxed);
@@ -229,7 +237,7 @@ void beat_dance_task(void*)
                     }
                     mouth_level = 1.0f;
                     shout_until_ms = now + 720u;
-                    banzai_until_ms = now + 780u;
+                    trigger_banzai(now, 780u);
                     g_state->face.expression.store(static_cast<int>(avatar::Expression::Surprised),
                                                    std::memory_order_relaxed);
                     apply_servo(0.0f, 10.0f, 110);
@@ -250,6 +258,7 @@ void beat_dance_task(void*)
                         nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 155u);
                     }
                     drum_bounce_until_ms = now + 260u;
+                    happy_until_ms = std::max(happy_until_ms, now + 450u);
                     emit_drum_hand(0, vel);
                     emit_sparkles(now, 1u, false);
                     led_flash = std::max(led_flash, 0.65f + 0.35f * vel);
@@ -267,6 +276,7 @@ void beat_dance_task(void*)
                     }
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 260u;
+                    happy_until_ms = std::max(happy_until_ms, now + 450u);
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                     emit_sparkles(now, 2u, false);
                     led_flash = std::max(led_flash, 0.55f + 0.35f * vel);
@@ -292,7 +302,7 @@ void beat_dance_task(void*)
                         nod_down = true;
                         nod_return_at_ms = now + 240u;
                         shout_until_ms = std::max(shout_until_ms, now + 520u);
-                        banzai_until_ms = std::max(banzai_until_ms, now + 580u);
+                        trigger_banzai(now, 580u);
                         g_state->face.expression.store(static_cast<int>(avatar::Expression::Surprised),
                                                        std::memory_order_relaxed);
                         led_flash = 1.0f;
@@ -305,6 +315,7 @@ void beat_dance_task(void*)
                         last_pad_servo_ms = now;
                         hand_side_toggle = -hand_side_toggle;
                         drum_bounce_until_ms = now + 240u;
+                        happy_until_ms = std::max(happy_until_ms, now + 420u);
                         emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                         led_flash = std::max(led_flash, 0.65f);
                         led_flash_color = 0x00FF40C0u;
@@ -320,6 +331,7 @@ void beat_dance_task(void*)
                     }
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 240u;
+                    happy_until_ms = std::max(happy_until_ms, now + 420u);
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                     mouth_level = std::max(mouth_level, 0.65f * vel);
                     led_flash = std::max(led_flash, 0.70f * vel);
@@ -360,6 +372,8 @@ void beat_dance_task(void*)
                 beat_env = parts_env = music_env = 0.0f;
                 mouth_level = 0.0f;
                 nod_down = false;
+                shout_until_ms = 0;
+                happy_until_ms = 0;
                 banzai_until_ms = 0;
                 drum_bounce_until_ms = 0;
                 is_idle = true;
@@ -431,19 +445,23 @@ void beat_dance_task(void*)
         g_state->face.hand_energy.store(std::clamp(hand_energy, 0.0f, 1.0f), std::memory_order_relaxed);
         g_state->face.beat_bpm.store(bpm, std::memory_order_relaxed);
 
-        // Expression mood driven by Major vs Minor key when actively dancing (unless shouting)
+        // Energetic expression mood while actively dancing (unless Voice/Crash shout is active).
+        // Never fall back to Doubt (?) on Minor keys or pad hits: Minor key uses a cool/focused
+        // Neutral baseline (with cool violet/indigo LED palette) and smiles (Happy) on hits/peaks;
+        // Major key smiles readily on active groove.
         if (!is_idle && now >= shout_until_ms) {
+            const float groove = std::max({beat_env, parts_env, music_env});
+            const bool pad_happy = (now < happy_until_ms);
             avatar::Expression expr = avatar::Expression::Neutral;
             if (key_valid) {
                 if (is_minor) {
-                    expr = (beat_env > 0.65f) ? avatar::Expression::Happy
-                                              : avatar::Expression::Doubt;
+                    expr = (pad_happy || groove > 0.35f) ? avatar::Expression::Happy
+                                                         : avatar::Expression::Neutral;
                 } else {
-                    expr = (std::max({beat_env, parts_env, music_env}) > 0.15f)
-                               ? avatar::Expression::Happy
-                               : avatar::Expression::Neutral;
+                    expr = (pad_happy || groove > 0.12f) ? avatar::Expression::Happy
+                                                         : avatar::Expression::Neutral;
                 }
-            } else if (std::max({beat_env, parts_env, music_env}) > 0.25f) {
+            } else if (pad_happy || groove > 0.20f) {
                 expr = avatar::Expression::Happy;
             }
             g_state->face.expression.store(static_cast<int>(expr), std::memory_order_relaxed);

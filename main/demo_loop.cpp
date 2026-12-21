@@ -234,12 +234,10 @@ constexpr const char* kTag = "stackchan";
             }
         }
 
-        // IMU shake → cycle to a random expression. Runs before the
-        // touch/UI block so a shake during conv idle interrupts the
-        // expression rotation immediately (no wait for the 5 s timer).
-        // A brief haptic confirms the shake actually registered (handy
-        // when the user can't see the avatar on a wrist-worn device).
-        if (now_ms >= next_shake_ms) {
+        // IMU shake → cycle to a random expression. Suppressed in Beat Dance
+        // (external_servo_control) mode so energetic servo snaps never randomize
+        // the expression to Doubt/Sad/Angry.
+        if (!external_servo_control && now_ms >= next_shake_ms) {
             float ax = 0, ay = 0, az = 0;
             if (M5.Imu.getAccel(&ax, &ay, &az)) {
                 const float mag = std::sqrt(ax * ax + ay * ay + az * az);
