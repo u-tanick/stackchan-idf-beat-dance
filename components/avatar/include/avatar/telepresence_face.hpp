@@ -79,9 +79,10 @@ private:
     float smooth_gaze_x_ = 0.0f;
     float smooth_gaze_y_ = 0.0f;
 
-    // Smooth cartoon hand kinematics (screen-left & screen-right)
-    float lh_x_ = 112.0f, lh_y_ = 204.0f, lh_ang_ = 0.20f;
-    float rh_x_ = 208.0f, rh_y_ = 204.0f, rh_ang_ = -0.20f;
+    // Smooth cartoon open-palm hand kinematics (screen-left & screen-right)
+    float lh_x_ = 104.0f, lh_y_ = 212.0f, lh_ang_ = -0.26f;
+    float rh_x_ = 216.0f, rh_y_ = 212.0f, rh_ang_ = +0.26f;
+    float hand_scale_ = 1.0f;
     float lh_drum_pop_ = 0.0f;
     float rh_drum_pop_ = 0.0f;
     float swing_phase_ = 0.0f;

@@ -169,37 +169,62 @@ void TelepresenceFace::draw_cartoon_hand(M5Canvas& canvas, float cx, float cy, f
         oy = cy + sx * sa + sy * ca;
     };
 
-    // Cute 3-finger cartoon mitten/paw geometry in local space (thumb points toward -dir_sign = inward)
+    // Open-palm (👐) silhouette in local space (~49x49 px at scale=1.0):
+    //   dir_sign = +1 (screen-right hand): -x = inward/thumb, +x = outward/pinky, -y = up
+    //   dir_sign = -1 (screen-left hand):  mirrored horizontally so both thumbs point inward!
     float palm_x, palm_y;
-    float wrist_x, wrist_y;
-    float thumb_x, thumb_y;
-    float f1_x, f1_y, f2_x, f2_y, f3_x, f3_y;
+    float kn_in_x, kn_in_y;
+    float kn_out_x, kn_out_y;
+    float th_b_x, th_b_y, th_t_x, th_t_y;
 
-    xf(0.0f,   3.0f,  palm_x,  palm_y);
-    xf(0.0f,  17.0f,  wrist_x, wrist_y);
-    xf(-13.0f, -1.0f, thumb_x, thumb_y);
-    xf(-6.5f, -11.5f, f1_x,    f1_y);
-    xf(1.5f,  -14.0f, f2_x,    f2_y);
-    xf(9.0f,  -10.0f, f3_x,    f3_y);
+    xf(-0.5f,  3.5f, palm_x,   palm_y);    // smooth rounded palm heel
+    xf(-8.0f, -5.5f, kn_in_x,  kn_in_y);   // index knuckle
+    xf( 8.5f, -4.0f, kn_out_x, kn_out_y);  // pinky knuckle
+    xf(-7.5f,  3.2f, th_b_x,   th_b_y);    // thumb mount
+    xf(-22.0f,-6.5f, th_t_x,   th_t_y);    // thumb tip (~45 deg inward)
 
-    const float r_palm  = 12.5f * scale;
-    const float r_wrist = 7.5f * scale;
-    const float r_thumb = 5.4f * scale;
-    const float r_fing  = 4.8f * scale;
-    const float outline = 2.8f;
+    struct FingerSpec {
+        float bx, by, tx, ty, r;
+    };
+    // 4 clearly separated fanning fingers: Index, Middle (tallest), Ring, Pinky (shortest)
+    static constexpr FingerSpec kFingers[4] = {
+        { -9.2f, -7.2f, -13.6f, -25.0f, 2.70f },  // Index
+        { -2.4f, -8.8f,  -2.8f, -29.2f, 2.80f },  // Middle (tallest)
+        {  4.4f, -7.8f,   7.8f, -26.2f, 2.70f },  // Ring
+        { 10.2f, -4.6f,  17.2f, -18.5f, 2.50f },  // Pinky (shortest)
+    };
+    float fbx[4], fby[4], ftx[4], fty[4];
+    for (int i = 0; i < 4; ++i) {
+        xf(kFingers[i].bx, kFingers[i].by, fbx[i], fby[i]);
+        xf(kFingers[i].tx, kFingers[i].ty, ftx[i], fty[i]);
+    }
+
+    const float outline = 2.5f * scale;
+    const float r_palm  = 10.6f * scale;
+    const float r_kn    = 5.5f * scale;
+    const float r_thumb = 3.15f * scale;
 
     auto draw_pass = [&](float pad, std::uint16_t col) {
-        draw_capsule(canvas, palm_x, palm_y, wrist_x, wrist_y, r_wrist + pad, col);
-        draw_capsule(canvas, palm_x, palm_y, thumb_x, thumb_y, r_thumb + pad, col);
-        draw_capsule(canvas, palm_x, palm_y, f1_x, f1_y, r_fing + pad, col);
-        draw_capsule(canvas, palm_x, palm_y, f2_x, f2_y, r_fing + pad, col);
-        draw_capsule(canvas, palm_x, palm_y, f3_x, f3_y, r_fing + pad, col);
+        // Smooth rounded palm base + upper knuckle bridge
         canvas.fillCircle(static_cast<int>(std::lround(palm_x)),
                           static_cast<int>(std::lround(palm_y)),
                           std::max(1, static_cast<int>(std::lround(r_palm + pad))), col);
+        draw_capsule(canvas, kn_in_x, kn_in_y, kn_out_x, kn_out_y, r_kn + pad, col);
+        draw_capsule(canvas, kn_in_x, kn_in_y, palm_x, palm_y, 6.0f * scale + pad, col);
+        draw_capsule(canvas, kn_out_x, kn_out_y, palm_x, palm_y, 5.8f * scale + pad, col);
+
+        // Distinct inward-angled thumb
+        draw_capsule(canvas, th_b_x, th_b_y, th_t_x, th_t_y, r_thumb + pad, col);
+
+        // 4 clearly separated rounded-capsule fingers
+        for (int i = 0; i < 4; ++i) {
+            draw_capsule(canvas, fbx[i], fby[i], ftx[i], fty[i],
+                         kFingers[i].r * scale + pad, col);
+        }
     };
 
-    // Two-pass vector cartoon silhouette: crisp white rounded border, pure black interior
+    // Two-pass vector silhouette: crisp white outer outline (+2.5px), pure black interior
+    // keeping bright white valleys between all 4 fingers and thumb
     draw_pass(outline, fg);
     draw_pass(0.0f, bg);
 }
@@ -557,21 +582,24 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
     if (lh_drum_pop_ < 0.02f) lh_drum_pop_ = 0.0f;
     if (rh_drum_pop_ < 0.02f) rh_drum_pop_ = 0.0f;
 
-    float tgt_lx = 112.0f, tgt_ly = 204.0f + breath * 1.4f, tgt_la = 0.22f + breath_phase * 0.06f;
-    float tgt_rx = 208.0f, tgt_ry = 204.0f + breath * 1.4f, tgt_ra = -0.22f - breath_phase * 0.06f;
+    // Default Idle 👐 pose: tilted slightly outward (±15 deg), resting gently below mouth
+    float tgt_lx = 104.0f, tgt_ly = 212.0f + breath * 1.4f, tgt_la = -0.26f - breath_phase * 0.05f;
+    float tgt_rx = 216.0f, tgt_ry = 212.0f + breath * 1.4f, tgt_ra = +0.26f + breath_phase * 0.05f;
+    float tgt_scale = 1.0f;
     float hand_alpha = 0.28f;
 
     switch (in.hand_mode) {
     case HandMode::Banzai: {
-        // Both hands shoot joyfully UP beside the face with energetic pump!
+        // Both open palms shoot joyfully UP beside the face, clear of eyes, edges, HUD & bubble!
         const float pump = std::fabs(std::sin(swing_phase_ * 2.0f));
-        tgt_lx = 44.0f - pump * 4.0f;
-        tgt_ly = 88.0f - pump * 16.0f;
-        tgt_la = -0.34f - pump * 0.16f;
+        tgt_lx = 40.0f - pump * 2.5f;
+        tgt_ly = 110.0f - pump * 12.0f;
+        tgt_la = -0.28f - pump * 0.12f;
 
-        tgt_rx = 276.0f + pump * 4.0f;
-        tgt_ry = 88.0f - pump * 16.0f;
-        tgt_ra = 0.34f + pump * 0.16f;
+        tgt_rx = 280.0f + pump * 2.5f;
+        tgt_ry = 110.0f - pump * 12.0f;
+        tgt_ra = +0.28f + pump * 0.12f;
+        tgt_scale = 0.96f;
         hand_alpha = 0.42f;
         break;
     }
@@ -580,41 +608,45 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
         const float sw = std::sin(swing_phase_);
         const float bob = std::fabs(std::cos(swing_phase_));
         const float amp = 0.35f + 0.65f * energy;
-        const float sway_x = sw * (14.0f * amp);
-        const float sway_y = -bob * (16.0f * amp);
+        const float sway_x = sw * (12.0f * amp);
+        const float sway_y = -bob * (13.0f * amp);
 
-        tgt_lx = 104.0f + sway_x;
-        tgt_ly = 196.0f + sway_y - lh_drum_pop_ * 34.0f;
-        tgt_la = 0.18f + sw * (0.36f * amp) - lh_drum_pop_ * 0.35f;
+        // Shift slightly outward on drum pop so raised fingers clear the mouth cleanly
+        tgt_lx = 98.0f + sway_x - lh_drum_pop_ * 12.0f;
+        tgt_ly = 210.0f + sway_y - lh_drum_pop_ * 26.0f;
+        tgt_la = -0.26f + sw * (0.28f * amp) - lh_drum_pop_ * 0.22f;
 
-        tgt_rx = 216.0f + sway_x;
-        tgt_ry = 196.0f + sway_y - rh_drum_pop_ * 34.0f;
-        tgt_ra = -0.18f + sw * (0.36f * amp) + rh_drum_pop_ * 0.35f;
+        tgt_rx = 222.0f + sway_x + rh_drum_pop_ * 12.0f;
+        tgt_ry = 210.0f + sway_y - rh_drum_pop_ * 26.0f;
+        tgt_ra = +0.26f + sw * (0.28f * amp) + rh_drum_pop_ * 0.22f;
         hand_alpha = (lh_drum_pop_ > 0.3f || rh_drum_pop_ > 0.3f) ? 0.52f : 0.30f;
         break;
     }
     case HandMode::Idle:
     default: {
         // Even in idle, honor momentary drum pops if the user taps a pad while stopped
-        tgt_ly -= lh_drum_pop_ * 30.0f;
-        tgt_ry -= rh_drum_pop_ * 30.0f;
-        tgt_la -= lh_drum_pop_ * 0.25f;
-        tgt_ra += rh_drum_pop_ * 0.25f;
+        tgt_lx -= lh_drum_pop_ * 10.0f;
+        tgt_rx += rh_drum_pop_ * 10.0f;
+        tgt_ly -= lh_drum_pop_ * 24.0f;
+        tgt_ry -= rh_drum_pop_ * 24.0f;
+        tgt_la -= lh_drum_pop_ * 0.20f;
+        tgt_ra += rh_drum_pop_ * 0.20f;
         hand_alpha = (lh_drum_pop_ > 0.3f || rh_drum_pop_ > 0.3f) ? 0.45f : 0.18f;
         break;
     }
     }
 
-    lh_x_   += (tgt_lx - lh_x_)   * hand_alpha;
-    lh_y_   += (tgt_ly - lh_y_)   * hand_alpha;
-    lh_ang_ += (tgt_la - lh_ang_) * hand_alpha;
-    rh_x_   += (tgt_rx - rh_x_)   * hand_alpha;
-    rh_y_   += (tgt_ry - rh_y_)   * hand_alpha;
-    rh_ang_ += (tgt_ra - rh_ang_) * hand_alpha;
+    lh_x_       += (tgt_lx - lh_x_) * hand_alpha;
+    lh_y_       += (tgt_ly - lh_y_) * hand_alpha;
+    lh_ang_     += (tgt_la - lh_ang_) * hand_alpha;
+    rh_x_       += (tgt_rx - rh_x_) * hand_alpha;
+    rh_y_       += (tgt_ry - rh_y_) * hand_alpha;
+    rh_ang_     += (tgt_ra - rh_ang_) * hand_alpha;
+    hand_scale_ += (tgt_scale - hand_scale_) * 0.30f;
 
     // Screen-left hand has dir_sign = -1 (thumb points right/inward), screen-right has +1 (thumb points left/inward)
-    draw_cartoon_hand(canvas, lh_x_, lh_y_, lh_ang_, 1.0f, -1, fg, bg);
-    draw_cartoon_hand(canvas, rh_x_, rh_y_, rh_ang_, 1.0f, +1, fg, bg);
+    draw_cartoon_hand(canvas, lh_x_, lh_y_, lh_ang_, hand_scale_, -1, fg, bg);
+    draw_cartoon_hand(canvas, rh_x_, rh_y_, rh_ang_, hand_scale_, +1, fg, bg);
 
     // 10. Manga-style upper-right pop-up speech bubble (drawn last over everything except HUD)
     draw_manga_bubble(canvas, now_ms);
