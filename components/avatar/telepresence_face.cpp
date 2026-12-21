@@ -1,0 +1,623 @@
+// SPDX-License-Identifier: BSL-1.0
+
+#include "avatar/telepresence_face.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace stackchan::avatar {
+
+namespace {
+
+constexpr float kPi = 3.14159265f;
+
+void draw_sparkle(M5Canvas& canvas, int cx, int cy, int r, std::uint16_t col)
+{
+    if (r < 2) return;
+    const int inner = std::max(1, r / 3);
+    canvas.fillTriangle(cx, cy - r, cx - inner, cy, cx + inner, cy, col);
+    canvas.fillTriangle(cx, cy + r, cx - inner, cy, cx + inner, cy, col);
+    canvas.fillTriangle(cx - r, cy, cx, cy - inner, cx, cy + inner, col);
+    canvas.fillTriangle(cx + r, cy, cx, cy - inner, cx, cy + inner, col);
+}
+
+void draw_music_note(M5Canvas& canvas, int x, int y, float scale, std::uint16_t col)
+{
+    const int rx = std::max(2, static_cast<int>(std::lround(4.5f * scale)));
+    const int ry = std::max(2, static_cast<int>(std::lround(3.5f * scale)));
+    const int stem_h = std::max(6, static_cast<int>(std::lround(14.0f * scale)));
+    const int stem_w = std::max(2, static_cast<int>(std::lround(2.5f * scale)));
+    const int flag_w = std::max(4, static_cast<int>(std::lround(7.0f * scale)));
+    const int flag_h = std::max(3, static_cast<int>(std::lround(5.0f * scale)));
+    canvas.fillEllipse(x, y, rx, ry, col);
+    canvas.fillRect(x + rx - stem_w, y - stem_h, stem_w, stem_h, col);
+    canvas.fillTriangle(x + rx, y - stem_h, x + rx, y - stem_h + flag_h,
+                        x + rx + flag_w, y - stem_h + flag_h / 2 + 2, col);
+}
+
+void draw_capsule(M5Canvas& canvas, float x0, float y0, float x1, float y1,
+                  float r, std::uint16_t col)
+{
+    const int ir = std::max(1, static_cast<int>(std::lround(r)));
+    const int ix0 = static_cast<int>(std::lround(x0));
+    const int iy0 = static_cast<int>(std::lround(y0));
+    const int ix1 = static_cast<int>(std::lround(x1));
+    const int iy1 = static_cast<int>(std::lround(y1));
+    canvas.fillCircle(ix0, iy0, ir, col);
+    canvas.fillCircle(ix1, iy1, ir, col);
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 0.5f) return;
+    const float nx = (-dy / len) * r;
+    const float ny = (dx / len) * r;
+    const int ax = static_cast<int>(std::lround(x0 + nx));
+    const int ay = static_cast<int>(std::lround(y0 + ny));
+    const int bx = static_cast<int>(std::lround(x0 - nx));
+    const int by = static_cast<int>(std::lround(y0 - ny));
+    const int cx = static_cast<int>(std::lround(x1 + nx));
+    const int cy = static_cast<int>(std::lround(y1 + ny));
+    const int dxp = static_cast<int>(std::lround(x1 - nx));
+    const int dyp = static_cast<int>(std::lround(y1 - ny));
+    canvas.fillTriangle(ax, ay, bx, by, cx, cy, col);
+    canvas.fillTriangle(bx, by, cx, cy, dxp, dyp, col);
+}
+
+}  // namespace
+
+std::uint32_t TelepresenceFace::next_rand() noexcept
+{
+    std::uint32_t x = rng_state_;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rng_state_ = x;
+    return x;
+}
+
+void TelepresenceFace::set_balloon_text(std::string_view text, std::uint32_t hold_ms,
+                                        std::uint32_t now_ms)
+{
+    balloon_text_.assign(text.data(), text.size());
+    balloon_start_ms_ = now_ms;
+    balloon_hold_ms_ = (hold_ms == 0) ? 1400u : hold_ms;
+    balloon_done_ = balloon_text_.empty();
+}
+
+void TelepresenceFace::clear_balloon() noexcept
+{
+    balloon_text_.clear();
+    balloon_hold_ms_ = 0;
+    balloon_done_ = true;
+}
+
+void TelepresenceFace::spawn_particles(std::uint32_t now_ms, std::uint8_t level)
+{
+    const int to_spawn = (level >= 3) ? 6 : (level == 2 ? 3 : 2);
+    int spawned = 0;
+    for (auto& p : particles_) {
+        if (p.active) continue;
+        p.active = true;
+        p.born_ms = now_ms;
+        p.life_ms = 580u + (next_rand() % 340u);
+        p.is_note = (level >= 2) ? ((next_rand() & 1u) != 0) : ((next_rand() % 3u) == 0);
+        p.color_idx = static_cast<std::uint8_t>(next_rand() % 5u);
+
+        // Spawn along the left/right edges so eyes & mouth remain clean and readable
+        const bool right_side = (next_rand() & 1u) != 0;
+        const float rx = static_cast<float>(next_rand() % 42u);
+        const float ry = static_cast<float>(next_rand() % 115u);
+        p.x = right_side ? (266.0f + rx) : (12.0f + rx);
+        p.y = 76.0f + ry;
+        p.vx = (right_side ? 1.0f : -1.0f) * (6.0f + static_cast<float>(next_rand() % 14u));
+        p.vy = -(26.0f + static_cast<float>(next_rand() % 28u));
+        p.base_size = (level >= 3) ? (7.5f + static_cast<float>(next_rand() % 4u))
+                                   : (5.5f + static_cast<float>(next_rand() % 3u));
+
+        if (++spawned >= to_spawn) break;
+    }
+}
+
+void TelepresenceFace::update_and_draw_particles(M5Canvas& canvas, std::uint32_t now_ms, float dt_s)
+{
+    const std::uint16_t palette[5] = {
+        canvas.color565(255, 228, 70),   // gold
+        canvas.color565(80, 240, 255),   // cyan
+        canvas.color565(255, 115, 175),  // warm pink
+        canvas.color565(135, 255, 120),  // mint lime
+        canvas.color565(255, 255, 255),  // bright white
+    };
+
+    for (auto& p : particles_) {
+        if (!p.active) continue;
+        const std::uint32_t age = now_ms - p.born_ms;
+        if (age >= p.life_ms) {
+            p.active = false;
+            continue;
+        }
+        p.x += p.vx * dt_s;
+        p.y += p.vy * dt_s;
+        const float t = static_cast<float>(age) / static_cast<float>(p.life_ms);
+        // Quick pop-in, graceful shrink-out
+        const float env = (t < 0.18f) ? (t / 0.18f) : (1.0f - (t - 0.18f) / 0.82f);
+        const float twinkle = 0.82f + 0.18f * std::sin(t * 18.0f);
+        const float s = std::clamp(env * twinkle, 0.0f, 1.0f);
+        if (s < 0.15f) continue;
+
+        const std::uint16_t col = palette[p.color_idx % 5u];
+        const int px = static_cast<int>(std::lround(p.x));
+        const int py = static_cast<int>(std::lround(p.y));
+        if (p.is_note) {
+            draw_music_note(canvas, px, py, s * (p.base_size / 7.5f), col);
+        } else {
+            const int r = std::max(2, static_cast<int>(std::lround(p.base_size * s)));
+            draw_sparkle(canvas, px, py, r, col);
+        }
+    }
+}
+
+void TelepresenceFace::draw_cartoon_hand(M5Canvas& canvas, float cx, float cy, float angle_rad,
+                                         float scale, int dir_sign,
+                                         std::uint16_t fg, std::uint16_t bg)
+{
+    const float ca = std::cos(angle_rad);
+    const float sa = std::sin(angle_rad);
+    auto xf = [&](float lx, float ly, float& ox, float& oy) {
+        const float sx = lx * static_cast<float>(dir_sign) * scale;
+        const float sy = ly * scale;
+        ox = cx + sx * ca - sy * sa;
+        oy = cy + sx * sa + sy * ca;
+    };
+
+    // Cute 3-finger cartoon mitten/paw geometry in local space (thumb points toward -dir_sign = inward)
+    float palm_x, palm_y;
+    float wrist_x, wrist_y;
+    float thumb_x, thumb_y;
+    float f1_x, f1_y, f2_x, f2_y, f3_x, f3_y;
+
+    xf(0.0f,   3.0f,  palm_x,  palm_y);
+    xf(0.0f,  17.0f,  wrist_x, wrist_y);
+    xf(-13.0f, -1.0f, thumb_x, thumb_y);
+    xf(-6.5f, -11.5f, f1_x,    f1_y);
+    xf(1.5f,  -14.0f, f2_x,    f2_y);
+    xf(9.0f,  -10.0f, f3_x,    f3_y);
+
+    const float r_palm  = 12.5f * scale;
+    const float r_wrist = 7.5f * scale;
+    const float r_thumb = 5.4f * scale;
+    const float r_fing  = 4.8f * scale;
+    const float outline = 2.8f;
+
+    auto draw_pass = [&](float pad, std::uint16_t col) {
+        draw_capsule(canvas, palm_x, palm_y, wrist_x, wrist_y, r_wrist + pad, col);
+        draw_capsule(canvas, palm_x, palm_y, thumb_x, thumb_y, r_thumb + pad, col);
+        draw_capsule(canvas, palm_x, palm_y, f1_x, f1_y, r_fing + pad, col);
+        draw_capsule(canvas, palm_x, palm_y, f2_x, f2_y, r_fing + pad, col);
+        draw_capsule(canvas, palm_x, palm_y, f3_x, f3_y, r_fing + pad, col);
+        canvas.fillCircle(static_cast<int>(std::lround(palm_x)),
+                          static_cast<int>(std::lround(palm_y)),
+                          std::max(1, static_cast<int>(std::lround(r_palm + pad))), col);
+    };
+
+    // Two-pass vector cartoon silhouette: crisp white rounded border, pure black interior
+    draw_pass(outline, fg);
+    draw_pass(0.0f, bg);
+}
+
+void TelepresenceFace::draw_manga_bubble(M5Canvas& canvas, std::uint32_t now_ms)
+{
+    if (balloon_text_.empty() || balloon_done_) return;
+
+    const std::uint32_t elapsed = now_ms - balloon_start_ms_;
+    if (balloon_hold_ms_ != UINT32_MAX && elapsed >= balloon_hold_ms_) {
+        balloon_done_ = true;
+        return;
+    }
+
+    // Pop-in spring scale (0.45 -> 1.08 -> 1.00) and gentle shrink-out at end
+    float scale = 1.0f;
+    constexpr std::uint32_t kPopPeak = 85;
+    constexpr std::uint32_t kPopSettle = 145;
+    constexpr std::uint32_t kPopOut = 140;
+    if (elapsed < kPopPeak) {
+        const float t = static_cast<float>(elapsed) / static_cast<float>(kPopPeak);
+        scale = 0.45f + 0.63f * (1.0f - (1.0f - t) * (1.0f - t));
+    } else if (elapsed < kPopSettle) {
+        const float t = static_cast<float>(elapsed - kPopPeak) /
+                        static_cast<float>(kPopSettle - kPopPeak);
+        scale = 1.08f - 0.08f * t;
+    } else if (balloon_hold_ms_ != UINT32_MAX && balloon_hold_ms_ > kPopOut &&
+               elapsed > balloon_hold_ms_ - kPopOut) {
+        const float rem = static_cast<float>(balloon_hold_ms_ - elapsed) /
+                          static_cast<float>(kPopOut);
+        scale = std::clamp(0.35f + 0.65f * rem, 0.35f, 1.0f);
+    }
+
+    // Pick bold 24px font for punchy shouts ("HEY!", "ONE!", "YEAH!"), 16px for longer toasts
+    canvas.setFont(&fonts::lgfxJapanGothic_24);
+    canvas.setTextSize(1);
+    int tw = canvas.textWidth(balloon_text_.c_str());
+    const lgfx::IFont* font = &fonts::lgfxJapanGothic_24;
+    if (tw > 122) {
+        font = &fonts::lgfxJapanGothic_16;
+        canvas.setFont(font);
+        tw = canvas.textWidth(balloon_text_.c_str());
+    }
+
+    const int base_w = std::clamp(tw + 24, 76, 146);
+    const int base_h = (font == &fonts::lgfxJapanGothic_24) ? 42 : 34;
+
+    const int bw = std::max(36, static_cast<int>(std::lround(base_w * scale)));
+    const int bh = std::max(20, static_cast<int>(std::lround(base_h * scale)));
+
+    // Anchored cleanly in upper-right shoulder zone (x ~ 166..312, y ~ 10..56)
+    const int anchor_cx = 312 - base_w / 2;
+    const int anchor_cy = 10 + base_h / 2;
+    const int bx = std::clamp(anchor_cx - bw / 2, 160, 314 - bw);
+    const int by = std::max(6, anchor_cy - bh / 2);
+    const int rad = std::min(12, bh / 2);
+
+    const std::uint16_t white = canvas.color565(255, 255, 255);
+    const std::uint16_t dark = canvas.color565(18, 18, 24);
+    const std::uint16_t accent = canvas.color565(255, 195, 45);
+
+    // Manga speech tail pointing down-left toward Stack-chan's face
+    const int tx0 = bx + 16;
+    const int ty0 = by + bh - 3;
+    const int tx1 = bx + 30;
+    const int ty1 = by + bh - 3;
+    const int tip_x = bx + 4;
+    const int tip_y = by + bh + std::max(6, static_cast<int>(std::lround(11.0f * scale)));
+
+    // Subtle pop shadow/accent halo behind bubble so it jumps off black background
+    canvas.fillRoundRect(bx + 2, by + 2, bw, bh, rad, accent);
+
+    // Tail border + fill
+    canvas.fillTriangle(tx0 - 2, ty0, tx1 + 2, ty1, tip_x - 2, tip_y + 2, dark);
+    canvas.fillRoundRect(bx - 1, by - 1, bw + 2, bh + 2, rad + 1, dark);
+    canvas.fillRoundRect(bx, by, bw, bh, rad, white);
+    canvas.fillTriangle(tx0, ty0 - 2, tx1, ty1 - 2, tip_x, tip_y, white);
+    canvas.drawLine(tx0 - 1, ty0 + 1, tip_x - 1, tip_y + 1, dark);
+    canvas.drawLine(tx1 + 1, ty1 + 1, tip_x - 1, tip_y + 1, dark);
+    canvas.drawRoundRect(bx, by, bw, bh, rad, dark);
+
+    // Render crisp centered label once pop-in reaches readable size
+    if (scale >= 0.72f) {
+        canvas.setFont(font);
+        canvas.setTextColor(dark, white);
+        canvas.setTextDatum(lgfx::textdatum_t::middle_center);
+        canvas.setClipRect(bx + 4, by + 2, bw - 8, bh - 4);
+        canvas.drawString(balloon_text_.c_str(), bx + bw / 2, by + bh / 2);
+        canvas.clearClipRect();
+    }
+}
+
+void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in)
+{
+    const std::uint32_t now_ms = in.now_ms;
+    const float dt_s = (last_frame_ms_ == 0)
+                           ? 0.033f
+                           : std::clamp(static_cast<float>(now_ms - last_frame_ms_) * 0.001f,
+                                        0.005f, 0.12f);
+    last_frame_ms_ = now_ms;
+
+    // 1. Trigger drum bounce / sparkle bursts on sequence edges
+    if (in.drum_hit_seq != last_drum_seq_) {
+        last_drum_seq_ = in.drum_hit_seq;
+        const float pop = std::clamp(0.45f + 0.55f * in.drum_hit_vel, 0.4f, 1.0f);
+        if (in.drum_hit_side < 0) {
+            lh_drum_pop_ = std::max(lh_drum_pop_, pop);
+        } else if (in.drum_hit_side > 0) {
+            rh_drum_pop_ = std::max(rh_drum_pop_, pop);
+        } else {
+            lh_drum_pop_ = std::max(lh_drum_pop_, pop);
+            rh_drum_pop_ = std::max(rh_drum_pop_, pop);
+        }
+    }
+    if (in.sparkle_burst_seq != last_sparkle_seq_) {
+        last_sparkle_seq_ = in.sparkle_burst_seq;
+        spawn_particles(now_ms, in.sparkle_burst_level);
+    }
+
+    // 2. Smooth lip-sync & gaze (+ gentle idle saccade when external gaze is zero)
+    const float target_mouth = std::clamp(in.mouth_open, 0.0f, 1.0f);
+    const float mouth_alpha = (target_mouth > smooth_mouth_) ? 0.58f : 0.30f;
+    smooth_mouth_ += (target_mouth - smooth_mouth_) * mouth_alpha;
+
+    if (now_ms >= next_saccade_ms_) {
+        next_saccade_ms_ = now_ms + 1800u + (next_rand() % 2800u);
+        if ((next_rand() % 3u) == 0) {
+            idle_gaze_x_ = 0.0f;
+            idle_gaze_y_ = 0.0f;
+        } else {
+            idle_gaze_x_ = (static_cast<float>(static_cast<int>(next_rand() % 201u) - 100) / 100.0f) * 0.45f;
+            idle_gaze_y_ = (static_cast<float>(static_cast<int>(next_rand() % 201u) - 100) / 100.0f) * 0.30f;
+        }
+    }
+    const bool has_cmd_gaze = (std::fabs(in.gaze_h) > 0.01f || std::fabs(in.gaze_v) > 0.01f);
+    const float target_gx = std::clamp(has_cmd_gaze ? in.gaze_h : idle_gaze_x_, -1.0f, 1.0f);
+    const float target_gy = std::clamp(has_cmd_gaze ? in.gaze_v : idle_gaze_y_, -1.0f, 1.0f);
+    smooth_gaze_x_ += (target_gx - smooth_gaze_x_) * 0.22f;
+    smooth_gaze_y_ += (target_gy - smooth_gaze_y_) * 0.22f;
+
+    // 3. Natural blinking (150 ms every 2.8 .. 5.8 s)
+    float eye_open = 1.0f;
+    if (!blinking_ && now_ms >= next_blink_ms_) {
+        blinking_ = true;
+        blink_start_ms_ = now_ms;
+    }
+    if (blinking_) {
+        const std::uint32_t dt = now_ms - blink_start_ms_;
+        constexpr std::uint32_t kBlinkDurationMs = 150;
+        if (dt >= kBlinkDurationMs) {
+            blinking_ = false;
+            next_blink_ms_ = now_ms + 2800u + (next_rand() % 3000u);
+            eye_open = 1.0f;
+        } else {
+            const float phase = static_cast<float>(dt) / static_cast<float>(kBlinkDurationMs);
+            eye_open = std::fabs(1.0f - 2.0f * phase);
+        }
+    }
+
+    // 4. Breathing phase
+    const float breath_phase = std::sin(static_cast<float>(now_ms) * 0.0022f);
+    const float breath = breath_phase * 2.5f;
+
+    const std::uint16_t bg = canvas.color565(0, 0, 0);
+    const std::uint16_t fg = canvas.color565(255, 255, 255);
+    const std::uint16_t blush = canvas.color565(255, 110, 140);
+    const std::uint16_t heart_col = canvas.color565(255, 100, 140);
+    const std::uint16_t surprise_col = canvas.color565(255, 220, 60);
+    const std::uint16_t anger_col = canvas.color565(255, 95, 95);
+    const std::uint16_t sad_col = canvas.color565(115, 190, 255);
+    const std::uint16_t doubt_col = canvas.color565(130, 215, 255);
+
+    canvas.fillScreen(bg);
+
+    // 5. Peripheral beat sparkles & music notes (behind hands & bubble)
+    update_and_draw_particles(canvas, now_ms, dt_s);
+
+    // 6. Upper-right expression marks — suppressed whenever manga bubble is visible!
+    const bool bubble_active = !balloon_text_.empty() && !balloon_done_ &&
+                               (balloon_hold_ms_ == UINT32_MAX ||
+                                (now_ms - balloon_start_ms_) < balloon_hold_ms_);
+    const Expression expr = in.expression;
+    if (!bubble_active) {
+        if (expr == Expression::Happy) {
+            const int hx = 278;
+            const int hy = 44;
+            const float r = 12.0f + 1.8f * breath_phase;
+            const int lobe_r = static_cast<int>(std::lround(r * 0.56f));
+            const int lobe_dx = static_cast<int>(std::lround(r * 0.52f));
+            const int lobe_dy = static_cast<int>(std::lround(r * 0.25f));
+            const int tang_dx = lobe_dx + static_cast<int>(std::lround(lobe_r * 0.72f));
+            const int tang_y = hy - lobe_dy + static_cast<int>(std::lround(lobe_r * 0.72f));
+            const int tip_y = hy + static_cast<int>(std::lround(r * 1.15f));
+            canvas.fillCircle(hx - lobe_dx, hy - lobe_dy, lobe_r, heart_col);
+            canvas.fillCircle(hx + lobe_dx, hy - lobe_dy, lobe_r, heart_col);
+            canvas.fillTriangle(hx - lobe_dx, hy - lobe_dy, hx + lobe_dx, hy - lobe_dy, hx, tip_y,
+                                heart_col);
+            canvas.fillTriangle(hx - tang_dx, tang_y, hx + tang_dx, tang_y, hx, tip_y, heart_col);
+        } else if (expr == Expression::Surprised) {
+            const int bob = static_cast<int>(std::lround(breath_phase * 2.0f));
+            const int top_y = 24 + bob;
+            const int bot_y = 48 + bob;
+            const int dot_y = bot_y + 9;
+            for (int bx : {269, 287}) {
+                canvas.fillCircle(bx, top_y + 4, 4, surprise_col);
+                canvas.fillTriangle(bx - 4, top_y + 4, bx + 4, top_y + 4, bx - 2, bot_y,
+                                    surprise_col);
+                canvas.fillTriangle(bx + 4, top_y + 4, bx + 2, bot_y, bx - 2, bot_y,
+                                    surprise_col);
+                canvas.fillCircle(bx, bot_y, 2, surprise_col);
+                canvas.fillCircle(bx, dot_y, 4, surprise_col);
+            }
+        } else if (expr == Expression::Angry) {
+            const int cx = 278;
+            const int cy = 46;
+            const int rr = static_cast<int>(std::lround(11.0f + 2.5f * breath_phase));
+            const int bar = std::max(6, (rr * 2) / 3);
+            const int half_bar = bar / 2;
+            canvas.fillRect(cx - half_bar, cy - rr, bar, rr * 2, anger_col);
+            canvas.fillRect(cx - rr, cy - half_bar, rr * 2, bar, anger_col);
+            if (bar > 4) {
+                canvas.fillRect(cx - half_bar + 2, cy - rr, bar - 4, rr * 2, bg);
+                canvas.fillRect(cx - rr, cy - half_bar + 2, rr * 2, bar - 4, bg);
+            }
+        } else if (expr == Expression::Sad) {
+            const int cx = 274;
+            const int top_y = 14;
+            const int h = static_cast<int>(std::lround(28.0f + std::fabs(4.0f * breath_phase)));
+            canvas.fillRect(cx - 10, top_y, 3, h / 2, sad_col);
+            canvas.fillRect(cx, top_y, 3, (h * 3) / 4, sad_col);
+            canvas.fillRect(cx + 10, top_y, 3, h, sad_col);
+        } else if (expr == Expression::Doubt) {
+            const int bob = static_cast<int>(std::lround(breath_phase * 2.0f));
+            const int qx = 278;
+            const int top_cy = 37 + bob;
+            canvas.fillArc(qx, top_cy, 11, 6, 185.0f, 50.0f, doubt_col);
+            canvas.fillCircle(qx - 8, top_cy - 1, 2, doubt_col);
+            canvas.fillCircle(qx + 5, top_cy + 6, 2, doubt_col);
+            canvas.fillTriangle(qx + 7, top_cy + 8, qx + 3, top_cy + 4, qx + 2, top_cy + 13,
+                                doubt_col);
+            canvas.fillTriangle(qx + 3, top_cy + 4, qx + 2, top_cy + 13, qx - 2, top_cy + 9,
+                                doubt_col);
+            canvas.fillCircle(qx, top_cy + 11, 2, doubt_col);
+            canvas.fillRoundRect(qx - 2, top_cy + 11, 5, 7, 2, doubt_col);
+            canvas.fillCircle(qx, top_cy + 25, 3, doubt_col);
+        }
+    }
+
+    // 7. Eyes, eyebrows & cheeks (telepresence-system proportions)
+    const int gx = static_cast<int>(std::lround(smooth_gaze_x_ * 12.0f));
+    const int gy = static_cast<int>(std::lround(smooth_gaze_y_ * 8.0f + breath));
+
+    const int lx = 90 + gx;
+    const int rx = 230 + gx;
+    const int ey = 90 + gy;
+    const int eye_r = (expr == Expression::Surprised) ? 12 : 9;
+
+    auto draw_eye = [&](int cx, int cy, bool is_screen_left) {
+        if (expr == Expression::Happy) {
+            canvas.fillCircle(cx, cy, eye_r + 2, fg);
+            canvas.fillCircle(cx, cy + 5, eye_r + 1, bg);
+            canvas.fillRect(cx - eye_r - 3, cy + 4, (eye_r + 3) * 2, eye_r + 4, bg);
+            return;
+        }
+        const int half_h = std::max(1, static_cast<int>(std::lround(eye_r * eye_open)));
+        if (half_h <= 2) {
+            canvas.fillRoundRect(cx - eye_r, cy - 2, eye_r * 2, 4, 2, fg);
+        } else {
+            canvas.fillEllipse(cx, cy, eye_r, half_h, fg);
+            if (expr == Expression::Sleepy) {
+                canvas.fillRect(cx - eye_r - 1, cy - eye_r - 1, (eye_r + 1) * 2, eye_r + 1, bg);
+            } else if (expr == Expression::Angry || expr == Expression::Sad) {
+                const bool mask_left_corner =
+                    (expr == Expression::Angry) ? !is_screen_left : is_screen_left;
+                const int x2 = mask_left_corner ? (cx - eye_r - 1) : (cx + eye_r + 1);
+                canvas.fillTriangle(cx - eye_r - 1, cy - eye_r - 1, cx + eye_r + 1,
+                                    cy - eye_r - 1, x2, cy + 1, bg);
+            } else if (expr == Expression::Doubt) {
+                const int lid_h = is_screen_left ? (eye_r - 1) : (eye_r - 3);
+                canvas.fillRect(cx - eye_r - 1, cy - eye_r - 1, (eye_r + 1) * 2, lid_h, bg);
+            }
+        }
+    };
+
+    draw_eye(lx, ey, /*is_screen_left=*/true);
+    draw_eye(rx, ey, /*is_screen_left=*/false);
+
+    auto draw_tilted_brow = [&](int cx, int cy, int w, int h, int dy_right_minus_left) {
+        const int hw = w / 2;
+        const int hh = h / 2;
+        const int dy = dy_right_minus_left / 2;
+        const int x1 = cx - hw;
+        const int x2 = cx + hw;
+        const int y1 = cy - dy;
+        const int y2 = cy + dy;
+        canvas.fillTriangle(x1, y1 - hh, x1, y1 + hh, x2, y2 - hh, fg);
+        canvas.fillTriangle(x1, y1 + hh, x2, y2 - hh, x2, y2 + hh, fg);
+    };
+
+    if (expr == Expression::Angry) {
+        draw_tilted_brow(lx, ey - 22, 34, 5, +10);
+        draw_tilted_brow(rx, ey - 22, 34, 5, -10);
+    } else if (expr == Expression::Sad) {
+        draw_tilted_brow(lx, ey - 24, 32, 4, -9);
+        draw_tilted_brow(rx, ey - 24, 32, 4, +9);
+    }
+
+    if (expr == Expression::Happy) {
+        canvas.fillEllipse(lx - 18, ey + 24, 12, 6, blush);
+        canvas.fillEllipse(rx + 18, ey + 24, 12, 6, blush);
+    }
+
+    // 8. Rounded pill / expressive mouth (positioned cleanly above cartoon hands)
+    const int mx = 160 + static_cast<int>(std::lround(smooth_gaze_x_ * 6.0f));
+    const int my = 144 + static_cast<int>(std::lround(breath));
+
+    const int min_w = 50;
+    const int max_w = 86;
+    const int min_h = 5;
+    const int max_h = 40;
+
+    const int mw = min_w + static_cast<int>(std::lround((max_w - min_w) * (1.0f - smooth_mouth_ * 0.35f)));
+    const int mh = min_h + static_cast<int>(std::lround((max_h - min_h) * smooth_mouth_));
+
+    if (expr == Expression::Surprised) {
+        const int surp_rx = 15 + static_cast<int>(std::lround(7.0f * smooth_mouth_));
+        const int surp_ry = 21 + static_cast<int>(std::lround(8.0f * smooth_mouth_));
+        canvas.fillEllipse(mx, my + 4, surp_rx, surp_ry, fg);
+    } else if (expr == Expression::Sad && smooth_mouth_ < 0.22f) {
+        canvas.fillEllipse(mx, my + 8, 24, 12, fg);
+        canvas.fillEllipse(mx, my + 12, 22, 11, bg);
+        canvas.fillRect(mx - 26, my + 8, 52, 16, bg);
+    } else if (expr == Expression::Angry && smooth_mouth_ < 0.22f) {
+        canvas.fillEllipse(mx, my + 6, 22, 9, fg);
+        canvas.fillEllipse(mx, my + 11, 20, 8, bg);
+        canvas.fillRect(mx - 24, my + 7, 48, 14, bg);
+    } else if (expr == Expression::Doubt && smooth_mouth_ < 0.22f) {
+        const int dmx = mx + 6;
+        canvas.fillTriangle(dmx - 22, my + 2, dmx - 22, my - 3, dmx + 22, my - 5, fg);
+        canvas.fillTriangle(dmx - 22, my + 2, dmx + 22, my - 5, dmx + 22, my, fg);
+    } else {
+        const int radius = std::min(mw, mh) / 2;
+        canvas.fillRoundRect(mx - mw / 2, my - mh / 2, mw, mh, radius, fg);
+    }
+
+    // 9. Animated white-outline cartoon hands (Idle / Swing / DrumBounce / Banzai)
+    const float bpm = std::clamp(in.beat_bpm, 50.0f, 220.0f);
+    const float energy = std::clamp(in.hand_energy, 0.0f, 1.0f);
+    swing_phase_ += dt_s * (bpm / 60.0f) * kPi; // 1 half-cycle per beat
+    if (swing_phase_ > 2.0f * kPi) swing_phase_ -= 2.0f * kPi;
+
+    // Smooth drum pop decay
+    lh_drum_pop_ *= std::pow(0.06f, dt_s);
+    rh_drum_pop_ *= std::pow(0.06f, dt_s);
+    if (lh_drum_pop_ < 0.02f) lh_drum_pop_ = 0.0f;
+    if (rh_drum_pop_ < 0.02f) rh_drum_pop_ = 0.0f;
+
+    float tgt_lx = 112.0f, tgt_ly = 204.0f + breath * 1.4f, tgt_la = 0.22f + breath_phase * 0.06f;
+    float tgt_rx = 208.0f, tgt_ry = 204.0f + breath * 1.4f, tgt_ra = -0.22f - breath_phase * 0.06f;
+    float hand_alpha = 0.28f;
+
+    switch (in.hand_mode) {
+    case HandMode::Banzai: {
+        // Both hands shoot joyfully UP beside the face with energetic pump!
+        const float pump = std::fabs(std::sin(swing_phase_ * 2.0f));
+        tgt_lx = 44.0f - pump * 4.0f;
+        tgt_ly = 88.0f - pump * 16.0f;
+        tgt_la = -0.34f - pump * 0.16f;
+
+        tgt_rx = 276.0f + pump * 4.0f;
+        tgt_ry = 88.0f - pump * 16.0f;
+        tgt_ra = 0.34f + pump * 0.16f;
+        hand_alpha = 0.42f;
+        break;
+    }
+    case HandMode::DrumBounce:
+    case HandMode::Swing: {
+        const float sw = std::sin(swing_phase_);
+        const float bob = std::fabs(std::cos(swing_phase_));
+        const float amp = 0.35f + 0.65f * energy;
+        const float sway_x = sw * (14.0f * amp);
+        const float sway_y = -bob * (16.0f * amp);
+
+        tgt_lx = 104.0f + sway_x;
+        tgt_ly = 196.0f + sway_y - lh_drum_pop_ * 34.0f;
+        tgt_la = 0.18f + sw * (0.36f * amp) - lh_drum_pop_ * 0.35f;
+
+        tgt_rx = 216.0f + sway_x;
+        tgt_ry = 196.0f + sway_y - rh_drum_pop_ * 34.0f;
+        tgt_ra = -0.18f + sw * (0.36f * amp) + rh_drum_pop_ * 0.35f;
+        hand_alpha = (lh_drum_pop_ > 0.3f || rh_drum_pop_ > 0.3f) ? 0.52f : 0.30f;
+        break;
+    }
+    case HandMode::Idle:
+    default: {
+        // Even in idle, honor momentary drum pops if the user taps a pad while stopped
+        tgt_ly -= lh_drum_pop_ * 30.0f;
+        tgt_ry -= rh_drum_pop_ * 30.0f;
+        tgt_la -= lh_drum_pop_ * 0.25f;
+        tgt_ra += rh_drum_pop_ * 0.25f;
+        hand_alpha = (lh_drum_pop_ > 0.3f || rh_drum_pop_ > 0.3f) ? 0.45f : 0.18f;
+        break;
+    }
+    }
+
+    lh_x_   += (tgt_lx - lh_x_)   * hand_alpha;
+    lh_y_   += (tgt_ly - lh_y_)   * hand_alpha;
+    lh_ang_ += (tgt_la - lh_ang_) * hand_alpha;
+    rh_x_   += (tgt_rx - rh_x_)   * hand_alpha;
+    rh_y_   += (tgt_ry - rh_y_)   * hand_alpha;
+    rh_ang_ += (tgt_ra - rh_ang_) * hand_alpha;
+
+    // Screen-left hand has dir_sign = -1 (thumb points right/inward), screen-right has +1 (thumb points left/inward)
+    draw_cartoon_hand(canvas, lh_x_, lh_y_, lh_ang_, 1.0f, -1, fg, bg);
+    draw_cartoon_hand(canvas, rh_x_, rh_y_, rh_ang_, 1.0f, +1, fg, bg);
+
+    // 10. Manga-style upper-right pop-up speech bubble (drawn last over everything except HUD)
+    draw_manga_bubble(canvas, now_ms);
+}
+
+}  // namespace stackchan::avatar

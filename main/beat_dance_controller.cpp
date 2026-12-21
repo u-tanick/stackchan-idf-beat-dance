@@ -9,6 +9,7 @@
 #include <cstdio>
 
 #include <avatar/avatar.hpp>
+#include <avatar/telepresence_face.hpp>
 #include <config_service/task_stack.hpp>
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -110,9 +111,26 @@ void beat_dance_task(void*)
     std::uint32_t last_pad_servo_ms = 0;
     std::uint32_t nod_return_at_ms = 0;
     std::uint32_t shout_until_ms = 0;
+    std::uint32_t banzai_until_ms = 0;
+    std::uint32_t drum_bounce_until_ms = 0;
+    std::uint32_t last_sparkle_ms = 0;
     std::uint32_t last_diag_log_ms = 0;
     std::uint32_t rx_count = 0;
+    int hand_side_toggle = 1;
     bool is_idle = true;
+
+    auto emit_drum_hand = [&](std::int8_t side, float vel) {
+        g_state->face.drum_hit_side.store(side, std::memory_order_relaxed);
+        g_state->face.drum_hit_vel.store(std::clamp(vel, 0.25f, 1.0f), std::memory_order_relaxed);
+        g_state->face.drum_hit_seq.fetch_add(1u, std::memory_order_release);
+    };
+
+    auto emit_sparkles = [&](std::uint32_t ts, std::uint8_t level, bool force = false) {
+        if (!force && (ts - last_sparkle_ms) < 280u) return;
+        last_sparkle_ms = ts;
+        g_state->face.sparkle_burst_level.store(level, std::memory_order_relaxed);
+        g_state->face.sparkle_burst_seq.fetch_add(1u, std::memory_order_release);
+    };
 
     auto apply_servo = [&](float yaw, float pitch, std::uint16_t move_ms) {
         cmd_yaw = clamp_deg(yaw, g_limits.yaw_min_deg, g_limits.yaw_max_deg);
@@ -183,6 +201,9 @@ void beat_dance_task(void*)
                         led_flash = intensity;
                         led_flash_color = (b >= m) ? 0x00FFFFFFu : mood_base_color(key_valid, is_minor, musical_key);
                     }
+                    if (intensity > 0.55f) {
+                        emit_sparkles(now, (intensity > 0.80f) ? 2u : 1u, false);
+                    }
                 }
 
                 // Real-time lip-sync driven by parts + music envelope (#1)
@@ -199,16 +220,17 @@ void beat_dance_task(void*)
                 const float vel = std::clamp(p.velocity / 127.0f, 0.25f, 1.0f);
 
                 if (p.part_id == BEAT_PART_VOICE_SHOT) {
-                    // Voice one-shot shout (#2): wide mouth + Happy + speech bubble!
+                    // Voice one-shot shout (#2): Surprised/excited face + Banzai hands + manga bubble + sparkles!
                     const char* shout = voice_shout_text(p.note_number);
                     if (shout) {
                         g_state->set_balloon_text(shout, /*hold_ms=*/950);
-                        ESP_LOGI(kTag, "[SC:ACT_AVATAR] shout=\"%s\" voice_id=%u",
+                        ESP_LOGI(kTag, "[SC:ACT_AVATAR] shout=\"%s\" voice_id=%u (BANZAI!)",
                                  shout, static_cast<unsigned>(p.note_number));
                     }
                     mouth_level = 1.0f;
-                    shout_until_ms = now + 520u;
-                    g_state->face.expression.store(static_cast<int>(avatar::Expression::Happy),
+                    shout_until_ms = now + 720u;
+                    banzai_until_ms = now + 780u;
+                    g_state->face.expression.store(static_cast<int>(avatar::Expression::Surprised),
                                                    std::memory_order_relaxed);
                     apply_servo(0.0f, 10.0f, 110);
                     last_pad_servo_ms = now;
@@ -217,8 +239,9 @@ void beat_dance_task(void*)
                     led_flash = 1.0f;
                     led_rainbow_burst = true;
                     led_rainbow_until_ms = now + 450u;
+                    emit_sparkles(now, 3u, /*force=*/true);
                 } else if (p.part_id == BEAT_PART_DRUM_KICK) {
-                    // Kick: punchy downward pitch nod + bright white LED pulse
+                    // Kick: punchy downward pitch nod + both-hand bounce + white LED pulse
                     if (now - last_pad_servo_ms >= 65u) {
                         const float pitch = -(10.0f + 8.0f * vel);
                         apply_servo(cmd_yaw * 0.6f, pitch, 110);
@@ -226,12 +249,15 @@ void beat_dance_task(void*)
                         nod_down = true;
                         nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 155u);
                     }
+                    drum_bounce_until_ms = now + 260u;
+                    emit_drum_hand(0, vel);
+                    emit_sparkles(now, 1u, false);
                     led_flash = std::max(led_flash, 0.65f + 0.35f * vel);
                     led_flash_color = 0x00FFFFFFu;
                     ESP_LOGI(kTag, "[SC:ACT_SERVO] kick vel=%u pitch=%.1f",
                              static_cast<unsigned>(p.velocity), cmd_pitch);
                 } else if (p.part_id == BEAT_PART_DRUM_SNARE) {
-                    // Snare / Clap / Rim: crisp alternating Yaw snap + warm amber flash
+                    // Snare / Clap / Rim: crisp alternating Yaw snap + alternating hand bounce + amber flash
                     if (now - last_pad_servo_ms >= 65u) {
                         sway_dir = -sway_dir;
                         const float yaw = sway_dir * (12.0f + 10.0f * vel);
@@ -239,14 +265,21 @@ void beat_dance_task(void*)
                         last_pad_servo_ms = now;
                         nod_down = false;
                     }
+                    hand_side_toggle = -hand_side_toggle;
+                    drum_bounce_until_ms = now + 260u;
+                    emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
+                    emit_sparkles(now, 2u, false);
                     led_flash = std::max(led_flash, 0.55f + 0.35f * vel);
                     led_flash_color = 0x00FF8818u;
                 } else if (p.part_id == BEAT_PART_DRUM_HIHAT) {
-                    // Hi-hat / Shaker: subtle upward micro-bounce + cyan twinkle
+                    // Hi-hat / Shaker: subtle upward micro-bounce + quick alternating hand tap + cyan twinkle
                     if (now - last_pad_servo_ms >= 90u) {
                         apply_servo(cmd_yaw, 5.0f * vel, 95);
                         last_pad_servo_ms = now;
                     }
+                    hand_side_toggle = -hand_side_toggle;
+                    drum_bounce_until_ms = now + 180u;
+                    emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.55f);
                     if (led_flash < 0.45f) {
                         led_flash = 0.45f;
                         led_flash_color = 0x0020E8FFu;
@@ -258,15 +291,21 @@ void beat_dance_task(void*)
                         last_pad_servo_ms = now;
                         nod_down = true;
                         nod_return_at_ms = now + 240u;
-                        g_state->face.expression.store(static_cast<int>(avatar::Expression::Happy),
+                        shout_until_ms = std::max(shout_until_ms, now + 520u);
+                        banzai_until_ms = std::max(banzai_until_ms, now + 580u);
+                        g_state->face.expression.store(static_cast<int>(avatar::Expression::Surprised),
                                                        std::memory_order_relaxed);
                         led_flash = 1.0f;
                         led_rainbow_burst = true;
                         led_rainbow_until_ms = now + 500u;
+                        emit_sparkles(now, 3u, /*force=*/true);
                     } else if (now - last_pad_servo_ms >= 70u) {
                         sway_dir = -sway_dir;
                         apply_servo(sway_dir * 14.0f, -6.0f, 115);
                         last_pad_servo_ms = now;
+                        hand_side_toggle = -hand_side_toggle;
+                        drum_bounce_until_ms = now + 240u;
+                        emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                         led_flash = std::max(led_flash, 0.65f);
                         led_flash_color = 0x00FF40C0u;
                     }
@@ -279,6 +318,9 @@ void beat_dance_task(void*)
                         nod_down = true;
                         nod_return_at_ms = now + 150u;
                     }
+                    hand_side_toggle = -hand_side_toggle;
+                    drum_bounce_until_ms = now + 240u;
+                    emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                     mouth_level = std::max(mouth_level, 0.65f * vel);
                     led_flash = std::max(led_flash, 0.70f * vel);
                     led_flash_color = mood_base_color(key_valid, is_minor, musical_key);
@@ -318,11 +360,16 @@ void beat_dance_task(void*)
                 beat_env = parts_env = music_env = 0.0f;
                 mouth_level = 0.0f;
                 nod_down = false;
+                banzai_until_ms = 0;
+                drum_bounce_until_ms = 0;
                 is_idle = true;
                 apply_servo(0.0f, 0.0f, 320);
                 g_state->face.expression.store(static_cast<int>(avatar::Expression::Neutral),
                                                std::memory_order_relaxed);
                 g_state->face.mouth_open.store(0.0f, std::memory_order_relaxed);
+                g_state->face.hand_mode.store(static_cast<std::uint8_t>(avatar::HandMode::Idle),
+                                              std::memory_order_relaxed);
+                g_state->face.hand_energy.store(0.0f, std::memory_order_relaxed);
                 ESP_LOGI(kTag, "[SC:ACT_SERVO] stop -> return home");
                 break;
             }
@@ -369,6 +416,20 @@ void beat_dance_task(void*)
         }
         g_state->face.mouth_open.store(mouth_level, std::memory_order_relaxed);
         g_state->face.mouth_form.store(-1.0f, std::memory_order_relaxed);
+
+        // Publish cartoon hand animation mode, BPM, and energy for render_task (30fps)
+        avatar::HandMode hand_mode = avatar::HandMode::Idle;
+        if (now < banzai_until_ms) {
+            hand_mode = avatar::HandMode::Banzai;
+        } else if (now < drum_bounce_until_ms) {
+            hand_mode = avatar::HandMode::DrumBounce;
+        } else if (!is_idle) {
+            hand_mode = avatar::HandMode::Swing;
+        }
+        const float hand_energy = is_idle ? 0.0f : std::max({beat_env, parts_env, music_env, led_flash * 0.6f});
+        g_state->face.hand_mode.store(static_cast<std::uint8_t>(hand_mode), std::memory_order_relaxed);
+        g_state->face.hand_energy.store(std::clamp(hand_energy, 0.0f, 1.0f), std::memory_order_relaxed);
+        g_state->face.beat_bpm.store(bpm, std::memory_order_relaxed);
 
         // Expression mood driven by Major vs Minor key when actively dancing (unless shouting)
         if (!is_idle && now >= shout_until_ms) {
@@ -516,9 +577,10 @@ LedReactionMode cycle_led_mode()
     g_led_mode.store(next, std::memory_order_relaxed);
     const auto mode = static_cast<LedReactionMode>(next);
     if (g_state) {
-        char toast[32];
-        std::snprintf(toast, sizeof(toast), "LED: %s", led_mode_label(mode));
-        g_state->set_balloon_text(toast, /*hold_ms=*/1400);
+        const char* short_lbl = (mode == LedReactionMode::KickPulse) ? "LED: KICK"
+                              : (mode == LedReactionMode::MoodGlow)  ? "LED: MOOD"
+                                                                     : "LED: RAINBOW";
+        g_state->set_balloon_text(short_lbl, /*hold_ms=*/1400);
     }
     ESP_LOGI(kTag, "[SC:ACT_LED] mode switched -> %s", led_mode_label(mode));
     return mode;

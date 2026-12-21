@@ -12,6 +12,7 @@ enum class Expression {
     Angry,
     Doubt,
     Sleepy,
+    Surprised,
 };
 
 } // namespace stackchan::avatar

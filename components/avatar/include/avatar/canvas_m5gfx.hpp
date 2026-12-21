@@ -90,6 +90,7 @@ public:
         sprite_.setClipRect(x, y, w, h);
     }
     void clearClipRect() override { sprite_.clearClipRect(); }
+    M5Canvas* native_canvas() noexcept override { return &sprite_; }
 
 private:
     M5GFX& panel_;

@@ -91,6 +91,21 @@ public:
         // 0 = no commanded gaze, animator runs alone.
         std::atomic<float> gaze_target_h{0.0f};
         std::atomic<float> gaze_target_v{0.0f};
+
+        // --- Beat Dance visual animation telemetry (render_task reads at 30 fps) ---
+        // Hand animation mode: 0 = Idle, 1 = Swing, 2 = DrumBounce, 3 = Banzai
+        std::atomic<std::uint8_t> hand_mode{0};
+        // Normalized energy [0..1] driving hand swing/bounce amplitude.
+        std::atomic<float> hand_energy{0.0f};
+        // Current tempo [BPM] for rhythmic hand swing speed.
+        std::atomic<float> beat_bpm{120.0f};
+        // Incremented on each drum hit (side: -1 = left, +1 = right, 0 = both).
+        std::atomic<std::uint32_t> drum_hit_seq{0};
+        std::atomic<std::int8_t> drum_hit_side{0};
+        std::atomic<float> drum_hit_vel{0.0f};
+        // Incremented on strong beats / Crash / Voice shouts to spawn sparkle/note particles.
+        std::atomic<std::uint32_t> sparkle_burst_seq{0};
+        std::atomic<std::uint8_t> sparkle_burst_level{1}; // 1=beat, 2=accent, 3=shout/crash
     };
     Face face;
 

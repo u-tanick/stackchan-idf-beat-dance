@@ -86,6 +86,10 @@ public:
     virtual std::int32_t textWidth(const char* str) = 0;
     virtual void setClipRect(std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h) = 0;
     virtual void clearClipRect() = 0;
+
+    // Optional access to the backing M5Canvas (non-null for BufferedCanvas)
+    // so C++ native avatar skins can use fillEllipse / fillArc directly.
+    virtual M5Canvas* native_canvas() noexcept { return nullptr; }
 };
 
 } // namespace stackchan::avatar

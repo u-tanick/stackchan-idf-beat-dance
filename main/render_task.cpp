@@ -16,6 +16,7 @@
 #include "avatar/avatar.hpp"
 #include "avatar/canvas.hpp"
 #include "avatar/canvas_m5gfx.hpp"
+#include "avatar/telepresence_face.hpp"
 #include "face_config.hpp"
 #include "screens.hpp"
 
@@ -135,6 +136,11 @@ void render_task_entry(void* arg)
     RichCanvas& canvas = *cv;
 
     avatar::Avatar avatar;
+    avatar::TelepresenceFace telepresence_face;
+    const bool use_telepresence_skin = (canvas.native_canvas() != nullptr);
+    if (use_telepresence_skin) {
+        ESP_LOGI(kTag, "avatar: Telepresence C++ skin active (cartoon hands + manga bubble + sparkles)");
+    }
 
     int last_expression = -1;
     std::uint32_t last_balloon_version = 0;
@@ -228,19 +234,47 @@ void render_task_entry(void* arg)
             if (args.state->balloon_visible()) {
                 std::uint32_t hold_ms = 0;
                 args.state->snapshot_balloon(balloon_scratch, hold_ms, balloon_applied_version);
-                avatar.set_balloon_text(balloon_scratch, hold_ms);
+                if (use_telepresence_skin) {
+                    telepresence_face.set_balloon_text(balloon_scratch, hold_ms, now_ms);
+                } else {
+                    avatar.set_balloon_text(balloon_scratch, hold_ms);
+                }
                 balloon_pending = true;
                 last_balloon_version = balloon_applied_version;
             } else {
-                avatar.clear_balloon();
+                if (use_telepresence_skin) {
+                    telepresence_face.clear_balloon();
+                } else {
+                    avatar.clear_balloon();
+                }
                 balloon_pending = false;
                 last_balloon_version = balloon_version;
             }
         }
 
-        // avatar.tick() opens the frame (begin_frame) and draws the face;
-        // overlays compose into the same frame; end_frame() presents.
-        avatar.tick(now_ms, canvas);
+        // Render face into the frame buffer; HUD overlays compose on top before end_frame().
+        if (use_telepresence_skin) {
+            avatar::TelepresenceFrameInput fin{};
+            fin.now_ms = now_ms;
+            fin.expression = static_cast<avatar::Expression>(expr);
+            fin.mouth_open = args.state->face.mouth_open.load(std::memory_order_relaxed);
+            fin.gaze_h = args.state->face.gaze_target_h.load(std::memory_order_relaxed);
+            fin.gaze_v = args.state->face.gaze_target_v.load(std::memory_order_relaxed);
+            fin.hand_mode = static_cast<avatar::HandMode>(
+                args.state->face.hand_mode.load(std::memory_order_relaxed));
+            fin.hand_energy = args.state->face.hand_energy.load(std::memory_order_relaxed);
+            fin.beat_bpm = args.state->face.beat_bpm.load(std::memory_order_relaxed);
+            fin.drum_hit_seq = args.state->face.drum_hit_seq.load(std::memory_order_relaxed);
+            fin.drum_hit_side = args.state->face.drum_hit_side.load(std::memory_order_relaxed);
+            fin.drum_hit_vel = args.state->face.drum_hit_vel.load(std::memory_order_relaxed);
+            fin.sparkle_burst_seq =
+                args.state->face.sparkle_burst_seq.load(std::memory_order_relaxed);
+            fin.sparkle_burst_level =
+                args.state->face.sparkle_burst_level.load(std::memory_order_relaxed);
+            telepresence_face.render(*canvas.native_canvas(), fin);
+        } else {
+            avatar.tick(now_ms, canvas);
+        }
 
         // Battery gauge overlay. Live from SharedState.
         bool gauge_shown = false;
@@ -264,7 +298,10 @@ void render_task_entry(void* arg)
 
         canvas.end_frame();
 
-        if (balloon_pending && avatar.is_balloon_done()) {
+        const bool balloon_done_now = use_telepresence_skin
+                                          ? telepresence_face.is_balloon_done()
+                                          : avatar.is_balloon_done();
+        if (balloon_pending && balloon_done_now) {
             balloon_pending = false;
             // Completion of *this* balloon only: if the next one was set in the
             // meantime (chunk subtitles), the notify is ignored and it gets applied

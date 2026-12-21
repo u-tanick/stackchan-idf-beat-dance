@@ -3,6 +3,7 @@ idf_component_register(
         "avatar.cpp"
         "balloon.cpp"
         "animation.cpp"
+        "telepresence_face.cpp"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
     REQUIRES
