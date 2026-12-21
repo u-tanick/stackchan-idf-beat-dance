@@ -489,49 +489,55 @@ extern "C" void app_main()
     // Apply the user's gain (cfg already loaded above). 0..200 % → byte
     // is clamped at 255 so boards already at 255 are unchanged at 100 %.
     stackchan::app::settings_sinks::apply_speaker_volume(cfg.speaker_volume_pct);
-    // 起動音 (アルペジオ + 16 kHz playRaw プローブ) は、以前はここ (音声経路の
-    // 設定直後) で鳴らしていたが、各サブシステムの初期化が済んで安定してから
-    // (起動確認の後) に移した。内容は同じで、呼び出し位置だけが変わる。
-    // M5.Speaker は playRaw / tone で自動的に begin するので、ここで end() したまま
-    // でよい。マイク リップシンク タスクは Speaker.isPlaying() を見て譲る。
-    auto play_boot_sounds = [&cfg]() {
-        if (cfg.startup_arpeggio_enabled) {
-            for (float freq : {523.25f, 659.25f, 783.99f}) { // C5 – E5 – G5
-                M5.Speaker.tone(freq, 150);
-                vTaskDelay(pdMS_TO_TICKS(180));
-            }
-            while (M5.Speaker.isPlaying()) {
-                vTaskDelay(pdMS_TO_TICKS(20));
-            }
-        } else {
-            ESP_LOGI(kTag, "startup arpeggio disabled");
+    // 起動音: 控えめで心地よい 2 音サイン波チャイム (C5 523Hz 60ms -> G5 784Hz 90ms,
+    // 低音量 vol=56/255, 再生後は元の音量に戻して Speaker.end() でクリーン停止)。
+    auto play_boot_sounds = []() {
+        if (!cfg.startup_arpeggio_enabled) {
+            ESP_LOGI(kTag, "startup chime disabled");
+            return;
         }
-        // JTTS-rate playRaw probe: synth a brief 16 kHz 440 Hz tone and push
-        // it through M5.Speaker.playRaw. JTTS babble plays at the same
-        // sample rate so this isolates "JTTS-specific failure" from
-        // "16 kHz-playRaw-specific failure" — if this probe is audible
-        // through Module Audio, the JTTS silence is downstream of sample
-        // rate / playRaw path (we'd look at speech.cpp config / mic
-        // contention instead). If this probe is also silent while the
-        // arpeggio (48 kHz tone) was audible, the codec / I2S clock chain
-        // doesn't like the 16 kHz fs.
-        {
-            constexpr std::uint32_t kProbeRate = 16'000;
-            constexpr std::size_t kProbeSamples = kProbeRate * 300 / 1000; // 300 ms
-            static std::int16_t probe_pcm[kProbeSamples];
-            constexpr float kProbeFreq = 440.0f;
-            constexpr float kTwoPi = 6.28318530718f;
-            for (std::size_t i = 0; i < kProbeSamples; ++i) {
-                probe_pcm[i] = static_cast<std::int16_t>(
-                    20000.0f * std::sin(kTwoPi * kProbeFreq * static_cast<float>(i) /
-                                        static_cast<float>(kProbeRate)));
+        constexpr std::uint32_t kRate = 16'000;
+        constexpr std::size_t kNote1Samples = kRate * 60 / 1000; // 60 ms (C5)
+        constexpr std::size_t kGapSamples   = kRate * 20 / 1000; // 20 ms gap
+        constexpr std::size_t kNote2Samples = kRate * 90 / 1000; // 90 ms (G5)
+        constexpr std::size_t kTotalSamples = kNote1Samples + kGapSamples + kNote2Samples;
+        static std::int16_t chime_pcm[kTotalSamples];
+
+        constexpr float kTwoPi = 6.28318530718f;
+        constexpr float kAmp = 14000.0f;
+        auto synth_note = [&](std::size_t offset, std::size_t len, float freq_hz,
+                              std::size_t attack_n, std::size_t release_n) {
+            for (std::size_t i = 0; i < len; ++i) {
+                float env = 1.0f;
+                if (i < attack_n) {
+                    env = static_cast<float>(i) / static_cast<float>(attack_n);
+                } else if (i + release_n > len) {
+                    const std::size_t rem = len - i;
+                    env = static_cast<float>(rem) / static_cast<float>(release_n);
+                    env *= env; // smooth exponential-like release
+                }
+                const float s = std::sin(kTwoPi * freq_hz * static_cast<float>(i) /
+                                         static_cast<float>(kRate));
+                chime_pcm[offset + i] = static_cast<std::int16_t>(kAmp * env * s);
             }
-            ESP_LOGI(kTag, "16 kHz playRaw probe (300 ms, 440 Hz)");
-            M5.Speaker.playRaw(probe_pcm, kProbeSamples, kProbeRate, /*stereo=*/false);
-            while (M5.Speaker.isPlaying()) {
-                vTaskDelay(pdMS_TO_TICKS(20));
-            }
+        };
+
+        std::fill_n(chime_pcm, kTotalSamples, static_cast<std::int16_t>(0));
+        synth_note(0, kNote1Samples, 523.25f, kRate * 8 / 1000, kRate * 20 / 1000);
+        synth_note(kNote1Samples + kGapSamples, kNote2Samples, 783.99f,
+                   kRate * 8 / 1000, kRate * 42 / 1000);
+
+        const std::uint8_t prev_vol = M5.Speaker.getVolume();
+        M5.Speaker.begin();
+        M5.Speaker.setVolume(56);
+        ESP_LOGI(kTag, "startup chime (2-note C5->G5, vol=56)");
+        M5.Speaker.playRaw(chime_pcm, kTotalSamples, kRate, /*stereo=*/false);
+        while (M5.Speaker.isPlaying()) {
+            vTaskDelay(pdMS_TO_TICKS(10));
         }
+        vTaskDelay(pdMS_TO_TICKS(15));
+        M5.Speaker.setVolume(prev_vol);
+        M5.Speaker.end();
     };
     M5.Speaker.end();
     vTaskDelay(pdMS_TO_TICKS(20));
