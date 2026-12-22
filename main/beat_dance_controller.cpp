@@ -307,17 +307,33 @@ void beat_dance_task(void*)
         g_state->servo.speed_override.store(0, std::memory_order_relaxed);
     };
 
-    // Snappy +18 deg upward perk-up on first sound after idle so Stack-chan visibly wakes up.
+    // Strict 1-axis-at-a-time helpers (zero chaotic simultaneous Yaw+Pitch diagonals):
+    //   - apply_yaw_only:   sways Yaw left/right while holding Pitch cleanly at 0 deg
+    //   - apply_pitch_only: pops/looks Pitch upward while centering Yaw cleanly at 0 deg
+    auto apply_yaw_only = [&](float yaw, std::uint16_t move_ms) {
+        nod_up = false;
+        apply_servo(yaw, 0.0f, move_ms);
+    };
+    auto apply_pitch_only = [&](float pitch, std::uint16_t move_ms,
+                                std::uint32_t return_at_ms, float return_pitch = 0.0f) {
+        apply_servo(0.0f, pitch, move_ms);
+        nod_up = (return_at_ms != 0);
+        nod_return_pitch = return_pitch;
+        nod_return_at_ms = return_at_ms;
+    };
+    auto apply_home = [&](std::uint16_t move_ms) {
+        nod_up = false;
+        apply_servo(0.0f, 0.0f, move_ms);
+    };
+
+    // Snappy +18 deg upward perk-up (Pitch only, Yaw centered) on first sound after idle.
     auto wake_from_idle_if_needed = [&](std::uint32_t ts) {
         if (!is_idle) return;
         is_idle = false;
         if (!scratch_active) {
-            apply_servo(0.0f, 18.0f, 150);
+            apply_pitch_only(18.0f, 150, ts + 220u, 0.0f);
             last_pad_servo_ms = ts;
-            nod_up = true;
-            nod_return_pitch = 4.0f;
-            nod_return_at_ms = ts + 220u;
-            ESP_LOGI(kTag, "[SC:ACT_SERVO] wake perk-up pitch=+18.0");
+            ESP_LOGI(kTag, "[SC:ACT_SERVO] wake perk-up pitch=+18.0 yaw=0.0");
         }
     };
 
@@ -378,15 +394,11 @@ void beat_dance_task(void*)
                 if (strong_onset) {
                     last_onset_ms = now;
                     const float intensity = std::clamp(energy * 1.15f + duck * 0.3f, 0.35f, 1.0f);
-                    // Upward 3D figure-8 bounce from 0 deg (+14..+24 deg) phase-shifted with Yaw sway
+                    // Crisp 1-axis loop beat groove: alternating Yaw sway ONLY (Pitch held at 0 deg)
                     if (!scratch_active && (now - last_pad_servo_ms >= 90u)) {
                         sway_dir = -sway_dir;
-                        const float yaw = sway_dir * (9.0f + 10.0f * intensity) * sp.servo_scale;
-                        const float pitch = std::clamp((14.0f + 9.0f * intensity) * sp.servo_scale, 10.0f, 32.0f);
-                        apply_servo(yaw, pitch, std::min<std::uint16_t>(half_beat_ms, 150));
-                        nod_up = true;
-                        nod_return_pitch = 3.0f;
-                        nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 165u);
+                        const float yaw = sway_dir * (12.0f + 12.0f * intensity) * sp.servo_scale;
+                        apply_yaw_only(yaw, std::min<std::uint16_t>(half_beat_ms, 155));
                     }
                     // S3 Buildup / S4 Drop: add upbeat alternating hand pops on strong onsets
                     if (multi_section_seen && current_section >= 2u && !scratch_active) {
@@ -425,58 +437,82 @@ void beat_dance_task(void*)
                 is_idle = false;
                 const float vel = std::clamp(p.velocity / 127.0f, 0.25f, 1.0f);
 
+                // Physical 3-row x 4-col pad mapping from KANTAN Play core (pkt.extra = pad 0..11):
+                //   row 0 (pad 0..3):  Top Row    (上段 P9..P12) -> Pitch UP only (+18..+26 deg, Yaw 0)
+                //   row 1 (pad 4..7):  Middle Row (中段 P5..P8)  -> Yaw LEFT/RIGHT mirrored to col (Pitch 0)
+                //   row 2 (pad 8..11): Bottom Row (下段 P1..P4)  -> Banzai Look-Up (+34..+44) or Yaw Groove (Pitch 0)
+                const std::uint8_t phys_pad = (p.extra < 12u) ? p.extra : 8u;
+                const std::uint8_t phys_row = phys_pad / 4u; // 0=Top, 1=Mid, 2=Bottom
+                const std::uint8_t phys_col = phys_pad % 4u; // 0=FarL, 1=InnerL, 2=InnerR, 3=FarR
+
+                auto drive_row_1axis = [&](std::uint32_t min_gap_ms) {
+                    if (scratch_active || (!woke_now && (now - last_pad_servo_ms) < min_gap_ms)) {
+                        return;
+                    }
+                    last_pad_servo_ms = now;
+                    if (phys_row == 0u) {
+                        // Top Row (上段): crisp Pitch UP pop ONLY (+18..+26 deg, Yaw centered at 0)
+                        const float pitch = std::clamp((18.0f + 8.0f * vel) * sp.servo_scale, 16.0f, 30.0f);
+                        apply_pitch_only(pitch, 120, now + std::min<std::uint32_t>(half_beat_ms, 185u), 0.0f);
+                    } else if (phys_row == 1u) {
+                        // Middle Row (中段): tactile Yaw LEFT/RIGHT mirror ONLY (Pitch held at 0)
+                        static constexpr float kMidColYaw[4] = {-30.0f, -20.0f, 20.0f, 30.0f};
+                        const float yaw = kMidColYaw[phys_col] * (0.85f + 0.15f * vel) * sp.servo_scale;
+                        apply_yaw_only(yaw, 120);
+                    } else {
+                        // Bottom Row (下段, non-Banzai): crisp alternating Yaw groove ONLY (Pitch held at 0)
+                        sway_dir = -sway_dir;
+                        const float yaw = sway_dir * (16.0f + 10.0f * vel) * sp.servo_scale;
+                        apply_yaw_only(yaw, 120);
+                    }
+                };
+
+                const bool is_crash_banzai =
+                    (p.part_id == BEAT_PART_DRUM_OTHER) && (p.note_number == 9u || p.note_number == 10u);
+
                 if (p.part_id == BEAT_PART_VOICE_SHOT) {
-                    // Voice one-shot shout (#2): dramatic +40 deg look-up + Banzai + manga bubble + rainbow!
+                    // Voice one-shot shout (#2): dramatic Pitch UP Look-Up ONLY (+40 deg, Yaw 0) + Banzai!
                     const char* shout = voice_shout_text(p.note_number);
                     if (shout) {
                         g_state->set_balloon_text(shout, /*hold_ms=*/950);
-                        ESP_LOGI(kTag, "[SC:ACT_AVATAR] shout=\"%s\" voice_id=%u (BANZAI!)",
-                                 shout, static_cast<unsigned>(p.note_number));
+                        ESP_LOGI(kTag, "[SC:ACT_AVATAR] shout=\"%s\" voice_id=%u pad=%u (BANZAI!)",
+                                 shout, static_cast<unsigned>(p.note_number), static_cast<unsigned>(phys_pad));
                     }
                     mouth_level = 1.0f;
                     shout_until_ms = now + 720u;
                     if (!scratch_active) {
-                        apply_servo(0.0f, 40.0f, 140);
+                        apply_pitch_only(40.0f, 140, now + 380u, 0.0f);
                         last_pad_servo_ms = now;
-                        nod_up = true;
-                        nod_return_pitch = 4.0f;
-                        nod_return_at_ms = now + 360u;
                     }
                     trigger_banzai(now, 780u);
                     led_flash = 1.0f;
                     led_rainbow_burst = true;
                     led_rainbow_until_ms = now + 450u;
                     emit_sparkles(now, 3u, /*force=*/true);
-                } else if (p.part_id == BEAT_PART_DRUM_KICK) {
-                    // Kick: punchy UPWARD pitch bounce (+15..+24 deg) + both-hand bounce + vivid LED pulse
-                    if (!scratch_active && (woke_now || (now - last_pad_servo_ms >= 65u))) {
-                        sway_dir = -sway_dir;
-                        const float pitch = std::clamp((15.0f + 9.0f * vel) * sp.servo_scale, 12.0f, 32.0f);
-                        apply_servo(sway_dir * 6.0f * sp.servo_scale, pitch, 115);
+                } else if (is_crash_banzai) {
+                    // Crash / Ride Banzai: Pitch UP Look-Up ONLY (+36 deg, Yaw 0) + Banzai!
+                    if (!scratch_active) {
+                        apply_pitch_only(36.0f, 135, now + 340u, 0.0f);
                         last_pad_servo_ms = now;
-                        nod_up = true;
-                        nod_return_pitch = 2.0f;
-                        nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 160u);
                     }
+                    shout_until_ms = std::max(shout_until_ms, now + 520u);
+                    trigger_banzai(now, 580u);
+                    led_flash = 1.0f;
+                    led_rainbow_burst = true;
+                    led_rainbow_until_ms = now + 500u;
+                    emit_sparkles(now, 3u, /*force=*/true);
+                } else if (p.part_id == BEAT_PART_DRUM_KICK) {
+                    drive_row_1axis(65u);
                     drum_bounce_until_ms = now + 260u;
                     emit_drum_hand(0, vel);
                     emit_sparkles(now, 1u, false);
                     led_flash = std::clamp((0.65f + 0.35f * vel) * sp.led_scale, 0.45f, 1.0f);
                     led_flash_color = next_vivid_color();
-                    ESP_LOGI(kTag, "[SC:ACT_SERVO] kick vel=%u pitch=%.1f",
-                             static_cast<unsigned>(p.velocity), cmd_pitch);
+                    ESP_LOGI(kTag, "[SC:ACT_SERVO] kick pad=%u row=%u yaw=%.1f pitch=%.1f",
+                             static_cast<unsigned>(phys_pad), static_cast<unsigned>(phys_row),
+                             cmd_yaw, cmd_pitch);
                 } else if (p.part_id == BEAT_PART_DRUM_SNARE) {
-                    // Snare / Clap / Rim: crisp alternating Yaw snap + upward pop (+11..+18 deg)
-                    if (!scratch_active && (woke_now || (now - last_pad_servo_ms >= 65u))) {
-                        sway_dir = -sway_dir;
-                        const float yaw = sway_dir * (14.0f + 10.0f * vel) * sp.servo_scale;
-                        const float pitch = std::clamp((11.0f + 7.0f * vel) * sp.servo_scale, 8.0f, 26.0f);
-                        apply_servo(yaw, pitch, 120);
-                        last_pad_servo_ms = now;
-                        nod_up = true;
-                        nod_return_pitch = 3.0f;
-                        nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 170u);
-                    }
+                    drive_row_1axis(65u);
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 260u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
@@ -484,47 +520,21 @@ void beat_dance_task(void*)
                     led_flash = std::clamp((0.60f + 0.35f * vel) * sp.led_scale, 0.45f, 1.0f);
                     led_flash_color = next_vivid_color();
                 } else if (p.part_id == BEAT_PART_DRUM_HIHAT) {
-                    // Hi-hat / Shaker: crisp upward micro-bounce (+9..+15 deg) + quick hand tap
-                    if (!scratch_active && (woke_now || (now - last_pad_servo_ms >= 90u))) {
-                        const float pitch = std::clamp((9.0f + 6.0f * vel) * sp.servo_scale, 8.0f, 20.0f);
-                        apply_servo(cmd_yaw, pitch, kMinSafeServoMs);
-                        last_pad_servo_ms = now;
-                        nod_up = true;
-                        nod_return_pitch = 3.0f;
-                        nod_return_at_ms = now + 140u;
-                    }
+                    drive_row_1axis(90u);
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 180u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.55f);
                     led_flash = std::max(led_flash, std::clamp(0.55f * sp.led_scale, 0.40f, 0.85f));
                     led_flash_color = next_vivid_color();
                 } else if (p.part_id == BEAT_PART_BASS) {
-                    // Bass / TB-303 hit -> groovy upward figure-8 pump (+14..+22 deg) + hand pop + vivid LED
-                    if (!scratch_active && (woke_now || (now - last_pad_servo_ms >= 75u))) {
-                        sway_dir = -sway_dir;
-                        const float pitch = std::clamp((14.0f + 8.0f * vel) * sp.servo_scale, 12.0f, 30.0f);
-                        apply_servo(sway_dir * (10.0f + 6.0f * vel) * sp.servo_scale, pitch, 120);
-                        last_pad_servo_ms = now;
-                        nod_up = true;
-                        nod_return_pitch = 2.0f;
-                        nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 165u);
-                    }
+                    drive_row_1axis(75u);
                     drum_bounce_until_ms = now + 240u;
                     emit_drum_hand(0, std::clamp(vel * 0.85f, 0.35f, 1.0f));
                     mouth_level = std::max(mouth_level, 0.50f * vel);
                     led_flash = std::clamp((0.68f + 0.30f * vel) * sp.led_scale, 0.48f, 1.0f);
                     led_flash_color = next_vivid_color();
                 } else if (p.part_id == BEAT_PART_CHORD) {
-                    // Chord synth hit -> expressive wide yaw sway + upward lift (+13..+21 deg)
-                    if (!scratch_active && (woke_now || (now - last_pad_servo_ms >= 75u))) {
-                        sway_dir = -sway_dir;
-                        const float pitch = std::clamp((13.0f + 8.0f * vel) * sp.servo_scale, 10.0f, 28.0f);
-                        apply_servo(sway_dir * (14.0f + 8.0f * vel) * sp.servo_scale, pitch, 130);
-                        last_pad_servo_ms = now;
-                        nod_up = true;
-                        nod_return_pitch = 4.0f;
-                        nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 190u);
-                    }
+                    drive_row_1axis(75u);
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 260u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.85f);
@@ -533,17 +543,7 @@ void beat_dance_task(void*)
                     led_flash = std::clamp((0.68f + 0.30f * vel) * sp.led_scale, 0.48f, 1.0f);
                     led_flash_color = next_vivid_color();
                 } else if (p.part_id == BEAT_PART_MELODY) {
-                    // Melody synth hit -> note-tracked upward look (+10..+26 deg) + nimble Yaw sway
-                    if (!scratch_active && (woke_now || (now - last_pad_servo_ms >= 75u))) {
-                        sway_dir = -sway_dir;
-                        const float note_up = 10.0f + std::clamp((static_cast<int>(p.note_number) - 48) * 0.45f, 0.0f, 16.0f);
-                        apply_servo(sway_dir * (10.0f + 6.0f * vel) * sp.servo_scale,
-                                    std::clamp(note_up * sp.servo_scale, 8.0f, 32.0f), 120);
-                        last_pad_servo_ms = now;
-                        nod_up = true;
-                        nod_return_pitch = 4.0f;
-                        nod_return_at_ms = now + 180u;
-                    }
+                    drive_row_1axis(75u);
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 220u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.75f);
@@ -551,48 +551,15 @@ void beat_dance_task(void*)
                     led_flash = std::clamp((0.65f + 0.30f * vel) * sp.led_scale, 0.45f, 1.0f);
                     led_flash_color = next_vivid_color();
                 } else if (p.part_id == BEAT_PART_DRUM_OTHER) {
-                    // Crash / Ride (pads 9, 10) vs Toms (pads 4..6)
-                    if (p.note_number == 9 || p.note_number == 10) {
-                        if (!scratch_active) {
-                            apply_servo(0.0f, 36.0f, 135);
-                            last_pad_servo_ms = now;
-                            nod_up = true;
-                            nod_return_pitch = 4.0f;
-                            nod_return_at_ms = now + 320u;
-                        }
-                        shout_until_ms = std::max(shout_until_ms, now + 520u);
-                        trigger_banzai(now, 580u);
-                        led_flash = 1.0f;
-                        led_rainbow_burst = true;
-                        led_rainbow_until_ms = now + 500u;
-                        emit_sparkles(now, 3u, /*force=*/true);
-                    } else if (woke_now || (now - last_pad_servo_ms >= 70u)) {
-                        if (!scratch_active) {
-                            sway_dir = -sway_dir;
-                            apply_servo(sway_dir * 14.0f * sp.servo_scale,
-                                        std::clamp(16.0f * sp.servo_scale, 10.0f, 26.0f), 115);
-                            last_pad_servo_ms = now;
-                            nod_up = true;
-                            nod_return_pitch = 3.0f;
-                            nod_return_at_ms = now + 160u;
-                        }
-                        hand_side_toggle = -hand_side_toggle;
-                        drum_bounce_until_ms = now + 240u;
-                        emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
-                        led_flash = std::clamp(0.75f * sp.led_scale, 0.50f, 1.0f);
-                        led_flash_color = next_vivid_color();
-                    }
+                    drive_row_1axis(70u);
+                    hand_side_toggle = -hand_side_toggle;
+                    drum_bounce_until_ms = now + 240u;
+                    emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
+                    led_flash = std::clamp(0.75f * sp.led_scale, 0.50f, 1.0f);
+                    led_flash_color = next_vivid_color();
                 } else {
                     // General Sampler Pad hit
-                    if (!scratch_active && (woke_now || (now - last_pad_servo_ms >= 75u))) {
-                        sway_dir = -sway_dir;
-                        const float pitch = std::clamp((14.0f + 8.0f * vel) * sp.servo_scale, 12.0f, 28.0f);
-                        apply_servo(sway_dir * 12.0f * sp.servo_scale, pitch, 120);
-                        last_pad_servo_ms = now;
-                        nod_up = true;
-                        nod_return_pitch = 2.0f;
-                        nod_return_at_ms = now + 155u;
-                    }
+                    drive_row_1axis(75u);
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 240u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
@@ -616,28 +583,21 @@ void beat_dance_task(void*)
                     last_active_ms = now;
                     wake_from_idle_if_needed(now);
                     const bool downbeat = (p.note_number == 0);
-                    // Lively BPM-locked upward figure-8 bounce if no scratch / recent pad hit
+                    // Crisp 1-axis BPM-locked loop groove: alternating Yaw sway ONLY (Pitch held at 0 deg)
                     if (!scratch_active && (now - last_pad_servo_ms >= 140u) && (now - last_onset_ms >= 140u)) {
                         sway_dir = -sway_dir;
-                        const float pitch = std::clamp((downbeat ? 20.0f : 14.0f) * sp.servo_scale, 10.0f, 30.0f);
-                        apply_servo(sway_dir * (downbeat ? 14.0f : 9.0f) * sp.servo_scale,
-                                    pitch,
-                                    std::min<std::uint16_t>(half_beat_ms, 180));
-                        nod_up = true;
-                        nod_return_pitch = 2.0f;
-                        nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 180u);
+                        apply_yaw_only(sway_dir * (downbeat ? 20.0f : 13.0f) * sp.servo_scale,
+                                       std::min<std::uint16_t>(half_beat_ms, 180));
                         if (downbeat) {
                             if (multi_section_seen && current_section == 3u) {
-                                // S4 Drop climax: vivid rainbow downbeat burst + occasional Banzai look-up!
+                                // S4 Drop climax: vivid rainbow downbeat burst + occasional Pitch-UP Banzai!
                                 led_flash = 1.0f;
                                 led_rainbow_burst = true;
                                 led_rainbow_until_ms = std::max(led_rainbow_until_ms, now + 280u);
                                 emit_sparkles(now, 2u, false);
                                 if (now >= shout_until_ms && (now - last_s4_banzai_ms) >= 1800u) {
                                     last_s4_banzai_ms = now;
-                                    apply_servo(0.0f, 38.0f, 140);
-                                    nod_return_pitch = 4.0f;
-                                    nod_return_at_ms = now + 300u;
+                                    apply_pitch_only(38.0f, 140, now + 320u, 0.0f);
                                     trigger_banzai(now, 440u);
                                 }
                             } else {
@@ -668,7 +628,7 @@ void beat_dance_task(void*)
                 led_flash = 0.0f;
                 led_rainbow_burst = false;
                 is_idle = true;
-                apply_servo(0.0f, 0.0f, 320);
+                apply_home(320);
                 g_state->face.expression.store(static_cast<int>(avatar::Expression::Neutral),
                                                std::memory_order_relaxed);
                 g_state->face.mouth_open.store(0.0f, std::memory_order_relaxed);
@@ -693,11 +653,10 @@ void beat_dance_task(void*)
                         last_active_ms = now;
                         is_idle = false;
 
-                        // Rapid DJ left-right Yaw head-shake with energetic +12 deg upward tilt
+                        // Rapid DJ left-right Yaw head-shake ONLY (Pitch held steady at 0 deg)
                         const float yaw = static_cast<float>(dir) * (16.0f + 10.0f * intensity);
-                        apply_servo(yaw, 12.0f, kMinSafeServoMs);
+                        apply_yaw_only(yaw, kMinSafeServoMs);
                         last_pad_servo_ms = now;
-                        nod_up = false;
 
                         // Energetic alternating DJ turntable hand chop + sparkles + vivid LED flash
                         drum_bounce_until_ms = now + 300u;
@@ -715,7 +674,7 @@ void beat_dance_task(void*)
                     } else if (scratch_active) {
                         scratch_active = false;
                         scratch_until_ms = 0;
-                        apply_servo(0.0f, 0.0f, 180);
+                        apply_home(180);
                         ESP_LOGI(kTag, "[SC:ACT_FX] scratch end");
                     }
                 } else if (p.part_id == BEAT_FX_GATER) {
@@ -797,11 +756,8 @@ void beat_dance_task(void*)
                         shout_until_ms = now + 620u;
                         last_s4_banzai_ms = now;
                         if (!scratch_active) {
-                            apply_servo(0.0f, 44.0f, 145);
+                            apply_pitch_only(44.0f, 145, now + 380u, 0.0f);
                             last_pad_servo_ms = now;
-                            nod_up = true;
-                            nod_return_pitch = 4.0f;
-                            nod_return_at_ms = now + 380u;
                         }
                         trigger_banzai(now, 740u);
                         led_flash = 1.0f;
@@ -825,7 +781,7 @@ void beat_dance_task(void*)
         // Auto-expire scratch / speed / gater safety timeouts if a release packet was ever lost
         if (scratch_active && now >= scratch_until_ms) {
             scratch_active = false;
-            apply_servo(0.0f, 0.0f, 180);
+            apply_home(180);
         }
         if (speed_fx_active && speed_fx_until_ms != 0 && now >= speed_fx_until_ms) {
             speed_fx_active = false;
@@ -839,17 +795,17 @@ void beat_dance_task(void*)
             last_gater_strobe_on = false;
         }
 
-        // Step 2: Continuous Speed Up / Slow Down turntable choreography (upward Pitch range)
+        // Step 2: Strict 1-axis Master Speed/Pitch choreography:
+        //   SPEED UP! -> Pitch UP only (+22..+28 deg, Yaw 0 deg)
+        //   SLOW...   -> gentle slow Yaw sway only (Pitch 0 deg)
         const bool speed_up = speed_fx_active && (speed_fx_val > 134u);
         const bool speed_down = speed_fx_active && (speed_fx_val < 122u);
         if (speed_up && !scratch_active) {
             if ((now - last_speed_motion_ms) >= 155u) {
                 last_speed_motion_ms = now;
                 speed_nod_phase = !speed_nod_phase;
-                sway_dir = -sway_dir;
-                apply_servo(sway_dir * 15.0f, speed_nod_phase ? 30.0f : 22.0f, kMinSafeServoMs);
+                apply_pitch_only(speed_nod_phase ? 28.0f : 22.0f, kMinSafeServoMs, 0u, 0.0f);
                 last_pad_servo_ms = now;
-                nod_up = false;
                 hand_side_toggle = -hand_side_toggle;
                 drum_bounce_until_ms = now + 200u;
                 emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), 0.85f);
@@ -858,18 +814,16 @@ void beat_dance_task(void*)
         } else if (speed_down && !scratch_active) {
             if ((now - last_speed_motion_ms) >= 420u) {
                 last_speed_motion_ms = now;
-                speed_nod_phase = !speed_nod_phase;
                 sway_dir = -sway_dir;
-                apply_servo(sway_dir * 11.0f, speed_nod_phase ? 4.0f : 1.0f, 360);
+                apply_yaw_only(sway_dir * 12.0f, 360);
                 last_pad_servo_ms = now;
-                nod_up = false;
             }
         }
 
-        // Smooth settle back toward base (0..+4 deg) after an upward beat bounce / look-up
+        // Smooth settle back to (0, 0) after an upward Pitch pop / look-up
         if (!is_idle && !scratch_active && nod_up && now >= nod_return_at_ms) {
             nod_up = false;
-            apply_servo(cmd_yaw, nod_return_pitch, 135);
+            apply_servo(0.0f, nod_return_pitch, 135);
         }
 
         // Graceful idle return when audio stops for > 1.8 s (regardless of section)
@@ -879,7 +833,7 @@ void beat_dance_task(void*)
             beat_env = parts_env = music_env = 0.0f;
             led_flash = 0.0f;
             led_rainbow_burst = false;
-            apply_servo(0.0f, 0.0f, 380);
+            apply_home(380);
             g_state->face.expression.store(static_cast<int>(avatar::Expression::Neutral),
                                            std::memory_order_relaxed);
             g_state->face.mouth_form.store(-1.0f, std::memory_order_relaxed);
@@ -958,7 +912,7 @@ void beat_dance_task(void*)
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 120u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), 0.45f);
-                    apply_servo(cmd_yaw * 0.7f, (hand_side_toggle > 0) ? 16.0f : 6.0f, kMinSafeServoMs);
+                    apply_yaw_only((hand_side_toggle > 0) ? 10.0f : -10.0f, kMinSafeServoMs);
                     last_pad_servo_ms = now;
                 }
             }
