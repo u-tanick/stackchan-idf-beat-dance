@@ -4,6 +4,8 @@
 #include <config_service/task_stack.hpp>
 #include "servo_task.hpp"
 
+#include <cmath>
+#include <cstdlib>
 #include <driver/gpio.h>
 #include <driver/uart.h>
 #include <esp_log.h>
@@ -53,6 +55,35 @@ void servo_task_entry(void* arg)
     } else {
         ESP_LOGI(kTag, "pitch (id=%u) ping OK", scs_servo::kPitchId);
     }
+
+    ESP_LOGI(kTag, "[SC:SERVO] limits yaw=[%d,%d] zero=%u pitch=[%d,%d] zero=%u",
+             args.limits.yaw_min_deg, args.limits.yaw_max_deg,
+             static_cast<unsigned>(args.limits.yaw_zero),
+             args.limits.pitch_min_deg, args.limits.pitch_max_deg,
+             static_cast<unsigned>(args.limits.pitch_zero));
+
+    // Read yaw servo EEPROM angle limits for safe wheel-mode 360-deg spin restore.
+    // If a prior power loss occurred mid-spin (limits == [0, 0]), auto-recover position mode!
+    std::uint16_t yaw_lim_min = 20;
+    std::uint16_t yaw_lim_max = 1003;
+    if (auto lim = yaw.read_angle_limits()) {
+        if (lim->first == 0 && lim->second == 0) {
+            ESP_LOGW(kTag, "[SC:SPIN360] boot recovery: yaw limits were [0,0], restoring [%u,%u]",
+                     static_cast<unsigned>(yaw_lim_min), static_cast<unsigned>(yaw_lim_max));
+            (void)yaw.enable_torque(false);
+            (void)yaw.set_eeprom_lock(false);
+            vTaskDelay(pdMS_TO_TICKS(5));
+            (void)yaw.write_angle_limits(yaw_lim_min, yaw_lim_max);
+            vTaskDelay(pdMS_TO_TICKS(5));
+            (void)yaw.set_eeprom_lock(true);
+        } else {
+            yaw_lim_min = lim->first;
+            yaw_lim_max = lim->second;
+            ESP_LOGI(kTag, "[SC:SERVO] yaw eeprom_limits=[%u,%u]",
+                     static_cast<unsigned>(yaw_lim_min), static_cast<unsigned>(yaw_lim_max));
+        }
+    }
+    std::uint32_t last_spin360_seq = args.state->servo.spin360_seq.load(std::memory_order_acquire);
     // Torque is engaged on demand: enabled just before a move, released once
     // the move should have completed, so the servos are silent / cool / free
     // while the head holds still. Moves are speed-based (kGoalTime = 0), so we
@@ -172,6 +203,106 @@ void servo_task_entry(void* arg)
                                           args.limits.pitch_min_deg, args.limits.pitch_max_deg);
         const std::uint16_t yaw_target = scs_servo::deg_to_raw(yaw_deg, args.limits.yaw_zero);
         const std::uint16_t pitch_target = scs_servo::deg_to_raw(pitch_deg, args.limits.pitch_zero);
+
+        // Battery-only physical 360-deg Yaw rare spin (strictly guarded against USB tether).
+        const std::uint32_t spin_seq = args.state->servo.spin360_seq.load(std::memory_order_acquire);
+        if (spin_seq != last_spin360_seq) {
+            last_spin360_seq = spin_seq;
+            const bool usb_tethered = args.state->battery.usb_connected.load(std::memory_order_relaxed);
+            const std::int16_t vbus_mv = args.state->battery.vbus_mv.load(std::memory_order_relaxed);
+            if (usb_tethered) {
+                ESP_LOGI(kTag, "[SC:SPIN360] blocked in servo_task (usb=1 vbus=%dmV)",
+                         static_cast<int>(vbus_mv));
+            } else {
+                const std::int8_t spin_dir =
+                    (args.state->servo.spin360_dir.load(std::memory_order_relaxed) >= 0) ? 1 : -1;
+                const std::uint16_t yaw_zero_raw = scs_servo::deg_to_raw(0.0f, args.limits.yaw_zero);
+                args.state->servo.spin360_busy.store(true, std::memory_order_release);
+
+                // Look dramatically upward during the spin while yaw turns 360 deg.
+                (void)pitch.enable_torque(true);
+                (void)pitch.write_goal_position(pitch_target, 140, 0);
+                last_pitch_target = pitch_target;
+
+                // Enter SCS0009 wheel/PWM mode on yaw axis.
+                (void)yaw.enable_torque(false);
+                (void)yaw.set_eeprom_lock(false);
+                vTaskDelay(pdMS_TO_TICKS(5));
+                const auto wheel_ok = yaw.write_angle_limits(0, 0);
+                vTaskDelay(pdMS_TO_TICKS(5));
+                (void)yaw.set_eeprom_lock(true);
+
+                const std::uint32_t spin_start_ms = now_ms();
+                std::int32_t final_raw = -1;
+                const char* stop_reason = "init_fail";
+                if (wheel_ok) {
+                    constexpr std::int16_t kSpinPwm = 540;         // Brisk ~760ms rev, power-safe
+                    constexpr std::uint32_t kSpinMinDetectMs = 520; // Clear 300-deg pot dead zone
+                    constexpr std::uint32_t kSpinTargetMs = 780;   // Nominal 360-deg duration
+                    constexpr std::uint32_t kSpinHardCapMs = 900;  // Hard failsafe timeout
+                    (void)yaw.enable_torque(true);
+                    torque_on = true;
+                    (void)yaw.write_pwm(spin_dir > 0 ? kSpinPwm : static_cast<std::int16_t>(-kSpinPwm));
+                    stop_reason = "target_time";
+
+                    for (;;) {
+                        vTaskDelay(pdMS_TO_TICKS(20));
+                        const std::uint32_t elapsed = now_ms() - spin_start_ms;
+                        if (!args.state->servo.enabled.load(std::memory_order_relaxed) ||
+                            args.state->servo.range_mode.load(std::memory_order_relaxed) ||
+                            args.state->battery.usb_connected.load(std::memory_order_relaxed)) {
+                            stop_reason = "safety_abort";
+                            break;
+                        }
+                        if (elapsed >= kSpinMinDetectMs) {
+                            if (auto pos = yaw.read_present_position()) {
+                                final_raw = static_cast<std::int32_t>(*pos);
+                                if (std::abs(final_raw - static_cast<int>(yaw_zero_raw)) <= 85) {
+                                    stop_reason = "zero_home";
+                                    break;
+                                }
+                            }
+                        }
+                        if (elapsed >= kSpinTargetMs) {
+                            stop_reason = "target_time";
+                            break;
+                        }
+                        if (elapsed >= kSpinHardCapMs) {
+                            stop_reason = "hard_failsafe";
+                            break;
+                        }
+                    }
+                }
+
+                // Guaranteed motor stop + EEPROM position-mode restore + smooth return to 0 deg.
+                (void)yaw.write_pwm(0);
+                vTaskDelay(pdMS_TO_TICKS(25));
+                (void)yaw.enable_torque(false);
+                (void)yaw.set_eeprom_lock(false);
+                vTaskDelay(pdMS_TO_TICKS(5));
+                (void)yaw.write_angle_limits(yaw_lim_min, yaw_lim_max);
+                vTaskDelay(pdMS_TO_TICKS(5));
+                (void)yaw.set_eeprom_lock(true);
+                vTaskDelay(pdMS_TO_TICKS(10));
+                (void)yaw.enable_torque(true);
+                torque_on = true;
+                (void)yaw.write_goal_position(yaw_zero_raw, 260, 0);
+                last_yaw_target = yaw_zero_raw;
+                release_at = now_ms() + 450;
+                args.state->servo.spin360_busy.store(false, std::memory_order_release);
+
+                const std::uint32_t total_ms = now_ms() - spin_start_ms;
+                ESP_LOGI(kTag,
+                         "[SC:SPIN360] done dir=%s (%+d) elapsed=%lums reason=%s raw=%ld restored=[%u,%u]",
+                         spin_dir > 0 ? "CW" : "CCW", static_cast<int>(spin_dir),
+                         static_cast<unsigned long>(total_ms), stop_reason,
+                         static_cast<long>(final_raw),
+                         static_cast<unsigned>(yaw_lim_min), static_cast<unsigned>(yaw_lim_max));
+                last_wake = xTaskGetTickCount();
+                vTaskDelayUntil(&last_wake, kPeriodTicks);
+                continue;
+            }
+        }
 
         // Non-zero servo_speed_override lets the demo task drive snappy
         // gestures (e.g. head shake on nadenade) without permanently raising

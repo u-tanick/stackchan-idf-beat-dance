@@ -18,8 +18,8 @@ struct ServoLimits {
     int yaw_min_deg = -40;
     int yaw_max_deg = 40;
     std::uint16_t pitch_zero = 620;
-    int pitch_min_deg = -10;
-    int pitch_max_deg = 25;
+    int pitch_min_deg = -5;   // Safe downward floor above mechanical stop
+    int pitch_max_deg = 52;   // Official StackChan supports 90 deg upward Pitch travel
 };
 
 // Parse the compact JSON the BLE / Wi-Fi settings UI sends into a ServoLimits.

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
 #include <tl/expected.hpp>
 
 #include "scs_servo/scs_bus.hpp"
@@ -44,6 +45,12 @@ public:
     tl::expected<void, ScsError> write_goal_position(std::uint16_t raw, std::uint16_t time_ms,
                                                      std::uint16_t speed);
     tl::expected<std::uint16_t, ScsError> read_present_position();
+
+    // SCS0009 (SCSCL) continuous wheel/PWM mode helpers for 360-deg Yaw spin.
+    tl::expected<std::pair<std::uint16_t, std::uint16_t>, ScsError> read_angle_limits();
+    tl::expected<void, ScsError> set_eeprom_lock(bool locked);
+    tl::expected<void, ScsError> write_angle_limits(std::uint16_t min_raw, std::uint16_t max_raw);
+    tl::expected<void, ScsError> write_pwm(std::int16_t pwm);
 
     std::uint8_t id() const noexcept { return id_; }
 

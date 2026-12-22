@@ -162,6 +162,12 @@ public:
         // shared-power-rail audio-degradation tradeoff is the whole point of the
         // test (see docs/dance-feature-research.md §2).
         std::atomic<bool> dance_active{false};
+        // Battery-only physical 360-deg Yaw rare spin trigger (strictly alternating CW/CCW).
+        // beat_dance_controller bumps spin360_seq; servo_task executes wheel-mode spin and
+        // holds spin360_busy true until position mode & 0-deg center are cleanly restored.
+        std::atomic<std::uint32_t> spin360_seq{0};
+        std::atomic<std::int8_t> spin360_dir{1};
+        std::atomic<bool> spin360_busy{false};
     };
     Servo servo;
 
@@ -210,6 +216,11 @@ public:
         std::atomic<std::int16_t> mv{-1};  // bus voltage [mV]
         std::atomic<std::int16_t> ma{0};   // shunt current [mA] (discharge sign per wiring)
         std::atomic<std::int8_t> pct{-1};  // 0..100, or -1 = unknown
+        // CoreS3 AXP2101 VBUS telemetry (polled lightly at ~1 Hz in demo_loop).
+        // usb_connected defaults to TRUE (fail-safe) until VBUS < 3800 mV && !isCharging
+        // confirms untethered battery-only operation (required for physical 360-deg Yaw spin).
+        std::atomic<std::int16_t> vbus_mv{-1};
+        std::atomic<bool> usb_connected{true};
         // Whether the render task draws the top-left battery gauge over the
         // avatar. Seeded from NVS at boot (DeviceConfig::battery_gauge_enabled).
         std::atomic<bool> gauge_enabled{true};

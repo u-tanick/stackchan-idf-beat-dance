@@ -117,6 +117,13 @@ constexpr const char* kTag = "stackchan";
     }
     std::uint32_t next_battery_ms = 0;
 
+    // AXP2101 USB/VBUS safety monitor (polled at 1 Hz in demo_loop — sole m5::In_I2C owner).
+    // Physical 360-deg Yaw spin is strictly disabled whenever USB is connected.
+    constexpr std::uint32_t kUsbPollPeriodMs = 1000;
+    std::uint32_t next_usb_poll_ms = 0;
+    bool usb_poll_logged = false;
+    bool last_usb_connected = true;
+
     // Proximity (LTR-553 on the CoreS3 mainboard). Sampled at the chip's
     // 100 ms period; the raw count is published to SharedState so the
     // settings pages can show it live while thresholds are tuned. near/far
@@ -364,6 +371,29 @@ constexpr const char* kTag = "stackchan";
                 g_state->battery.pct.store(static_cast<std::int8_t>(pct), std::memory_order_relaxed);
                 config::notify_battery(mv, ma, pct);
                 wifi_config::set_battery(mv, ma, pct);
+            }
+        }
+
+        // Light 1 Hz AXP2101 VBUS/charging check for battery-only 360-deg Yaw spin guard.
+        if (now_ms >= next_usb_poll_ms) {
+            next_usb_poll_ms = now_ms + kUsbPollPeriodMs;
+            const std::int32_t vbus_mv = M5.Power.getVBUSVoltage();
+            const bool is_charging =
+                (M5.Power.isCharging() == m5::Power_Class::is_charging_t::is_charging);
+            // Fail-safe: treat USB as tethered unless VBUS is valid (< 3800 mV) AND not charging.
+            const bool usb_tethered = (vbus_mv < 0) || (vbus_mv >= 3800) || is_charging;
+            g_state->battery.vbus_mv.store(
+                static_cast<std::int16_t>(std::clamp<std::int32_t>(vbus_mv, -1, 32000)),
+                std::memory_order_relaxed);
+            g_state->battery.usb_connected.store(usb_tethered, std::memory_order_relaxed);
+            if (!usb_poll_logged || usb_tethered != last_usb_connected) {
+                usb_poll_logged = true;
+                last_usb_connected = usb_tethered;
+                ESP_LOGI(kTag, "[SC:POWER] vbus=%ldmV chg=%d usb=%d spin360=%s",
+                         static_cast<long>(vbus_mv),
+                         is_charging ? 1 : 0,
+                         usb_tethered ? 1 : 0,
+                         usb_tethered ? "LOCKED_USB" : "ARMED_BAT");
             }
         }
 

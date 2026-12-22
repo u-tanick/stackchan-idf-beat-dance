@@ -40,6 +40,13 @@ ServoLimits parse_servo_limits(std::string_view json)
     apply_u16(root, "pitch_zero", l.pitch_zero);
     apply_int(root, "pitch_min", l.pitch_min_deg);
     apply_int(root, "pitch_max", l.pitch_max_deg);
+    // Upgrade unmodified legacy M5Base factory defaults (-10..+25 @ zero=620) to
+    // official StackChan's generous upward Pitch range (-5..+52) while still
+    // honoring any custom user-calibrated limits.
+    if (l.pitch_zero == 620 && l.pitch_min_deg == -10 && l.pitch_max_deg == 25) {
+        l.pitch_min_deg = -5;
+        l.pitch_max_deg = 52;
+    }
     // Defensive: keep min ≤ max.
     if (l.yaw_min_deg > l.yaw_max_deg) std::swap(l.yaw_min_deg, l.yaw_max_deg);
     if (l.pitch_min_deg > l.pitch_max_deg) std::swap(l.pitch_min_deg, l.pitch_max_deg);
