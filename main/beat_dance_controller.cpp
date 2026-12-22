@@ -210,7 +210,7 @@ void beat_dance_task(void*)
     std::uint32_t last_active_ms = 0;
     std::uint32_t last_onset_ms = 0;
     std::uint32_t last_pad_servo_ms = 0;
-    std::uint32_t manual_override_until_ms = 0;   // 600ms crisp spotlight for live manual finger presses
+    std::uint32_t manual_override_until_ms = 0;   // 900ms crisp spotlight for live manual finger presses
     std::uint32_t transport_playing_until_ms = 0; // Active while BEAT_FLAG_PLAYING packets arrive
     std::uint32_t next_groove_ms = 0;             // Steady quarter-note Yaw groove clock
     std::uint32_t last_groove_ms = 0;             // Anti-double-step guard between TICK and BPM clock
@@ -339,8 +339,8 @@ void beat_dance_task(void*)
     };
 
     // Steady, predictable Quarter-Note Groove during Play:
-    // Bold alternating Yaw-only head sway (-30 deg <-> +30 deg, Pitch 0 deg, smooth 220..250ms).
-    // Automatically yields to live manual button presses (600ms spotlight), Scratch, and Gater.
+    // Smooth, well-mannered alternating Yaw-only head sway (-20 deg <-> +20 deg, Pitch 0 deg, 280..320ms).
+    // Automatically yields to live manual button presses (900ms spotlight), Scratch, and Gater.
     auto step_beat_groove = [&](std::uint32_t ts) {
         if (scratch_active || g_gater_override.load(std::memory_order_relaxed) ||
             ts < manual_override_until_ms || nod_up) {
@@ -353,8 +353,8 @@ void beat_dance_task(void*)
         sway_dir = -sway_dir;
         const float beat_ms_f = 60000.0f / std::clamp(bpm, 50.0f, 220.0f);
         const std::uint16_t groove_move_ms = static_cast<std::uint16_t>(
-            std::clamp<float>(beat_ms_f * 0.50f, 220.0f, 250.0f));
-        apply_yaw_only(sway_dir * 30.0f, groove_move_ms);
+            std::clamp<float>(beat_ms_f * 0.62f, 280.0f, 320.0f));
+        apply_yaw_only(sway_dir * 20.0f, groove_move_ms);
     };
 
     auto sync_section_from_flags = [&](std::uint8_t flags) {
@@ -479,14 +479,14 @@ void beat_dance_task(void*)
                 const std::uint8_t phys_row = phys_pad / 4u; // 0=Top, 1=Mid, 2=Bottom
                 const std::uint8_t phys_col = phys_pad % 4u; // 0=FarL, 1=InnerL, 2=InnerR, 3=FarR
 
-                // Rule C: Live manual finger press claims a crisp 600ms servo spotlight!
+                // Rule C: Live manual finger press claims a crisp 900ms servo spotlight!
                 // Rule B: Automated loop-replayed PAD_HITs never hijack head servos away from
                 // the steady quarter-note groove.
                 auto drive_manual_row_1axis = [&](std::uint32_t min_gap_ms) {
                     if (!is_live_manual) {
                         return;
                     }
-                    manual_override_until_ms = now + 600u;
+                    manual_override_until_ms = now + 900u;
                     if (scratch_active || (!woke_now && (now - last_pad_servo_ms) < min_gap_ms)) {
                         return;
                     }
@@ -538,7 +538,7 @@ void beat_dance_task(void*)
                     mouth_level = 1.0f;
                     shout_until_ms = now + 720u;
                     if (is_live_manual) {
-                        manual_override_until_ms = now + 650u;
+                        manual_override_until_ms = now + 900u;
                         if (!scratch_active) {
                             apply_pitch_only(40.0f, 140, now + 380u, 0.0f);
                             last_pad_servo_ms = now;
@@ -557,7 +557,7 @@ void beat_dance_task(void*)
                     // Crash / Ride Banzai: Pitch UP Look-Up (+36 deg, Yaw 0) + Banzai on live hit!
                     shout_until_ms = std::max(shout_until_ms, now + 520u);
                     if (is_live_manual) {
-                        manual_override_until_ms = now + 620u;
+                        manual_override_until_ms = now + 900u;
                         if (!scratch_active) {
                             apply_pitch_only(36.0f, 135, now + 340u, 0.0f);
                             last_pad_servo_ms = now;
