@@ -15,8 +15,8 @@ namespace stackchan::app {
 // pitch -10..+25°), so an empty/missing config reproduces the original head.
 struct ServoLimits {
     std::uint16_t yaw_zero = 460;
-    int yaw_min_deg = -40;
-    int yaw_max_deg = 40;
+    int yaw_min_deg = -55;    // Bold Beat Dance Yaw travel (well inside M5Base 360-deg range)
+    int yaw_max_deg = 55;
     std::uint16_t pitch_zero = 620;
     int pitch_min_deg = -5;   // Safe downward floor above mechanical stop
     int pitch_max_deg = 52;   // Official StackChan supports 90 deg upward Pitch travel

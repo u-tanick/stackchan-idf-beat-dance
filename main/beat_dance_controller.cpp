@@ -339,7 +339,7 @@ void beat_dance_task(void*)
     };
 
     // Steady, predictable Quarter-Note Groove during Play:
-    // Calm alternating Yaw-only head sway (-16 deg <-> +16 deg, Pitch 0 deg, smooth 220..260ms).
+    // Bold alternating Yaw-only head sway (-30 deg <-> +30 deg, Pitch 0 deg, smooth 220..250ms).
     // Automatically yields to live manual button presses (600ms spotlight), Scratch, and Gater.
     auto step_beat_groove = [&](std::uint32_t ts) {
         if (scratch_active || g_gater_override.load(std::memory_order_relaxed) ||
@@ -353,8 +353,8 @@ void beat_dance_task(void*)
         sway_dir = -sway_dir;
         const float beat_ms_f = 60000.0f / std::clamp(bpm, 50.0f, 220.0f);
         const std::uint16_t groove_move_ms = static_cast<std::uint16_t>(
-            std::clamp<float>(beat_ms_f * 0.50f, 220.0f, 260.0f));
-        apply_yaw_only(sway_dir * 16.0f, groove_move_ms);
+            std::clamp<float>(beat_ms_f * 0.50f, 220.0f, 250.0f));
+        apply_yaw_only(sway_dir * 30.0f, groove_move_ms);
     };
 
     auto sync_section_from_flags = [&](std::uint8_t flags) {
@@ -496,15 +496,19 @@ void beat_dance_task(void*)
                         const float pitch = std::clamp((18.0f + 8.0f * vel) * sp.servo_scale, 16.0f, 30.0f);
                         apply_pitch_only(pitch, 120, now + std::min<std::uint32_t>(half_beat_ms, 185u), 0.0f);
                     } else if (phys_row == 1u) {
-                        // Middle Row (中段): tactile Yaw LEFT/RIGHT mirror ONLY (Pitch held at 0)
-                        static constexpr float kMidColYaw[4] = {-30.0f, -20.0f, 20.0f, 30.0f};
-                        const float yaw = kMidColYaw[phys_col] * (0.85f + 0.15f * vel) * sp.servo_scale;
-                        apply_yaw_only(yaw, 120);
+                        // Middle Row (中段): bold tactile Yaw LEFT/RIGHT mirror ONLY (Pitch held at 0)
+                        // with smart same-side bounce so repeat presses always produce a huge swing.
+                        static constexpr float kMidColYaw[4] = {-52.0f, -38.0f, 38.0f, 52.0f};
+                        float yaw = kMidColYaw[phys_col] * (0.90f + 0.10f * vel);
+                        if (std::fabs(yaw - cmd_yaw) < 18.0f) {
+                            yaw = (cmd_yaw >= 0.0f) ? -46.0f : 46.0f;
+                        }
+                        sway_dir = (yaw >= 0.0f) ? 1 : -1;
+                        apply_yaw_only(yaw, 140);
                     } else {
-                        // Bottom Row (下段, non-Banzai): crisp alternating Yaw groove ONLY (Pitch held at 0)
+                        // Bottom Row (下段, non-Banzai): bold alternating +/-42 deg Yaw ONLY (Pitch held at 0)
                         sway_dir = -sway_dir;
-                        const float yaw = sway_dir * (16.0f + 10.0f * vel) * sp.servo_scale;
-                        apply_yaw_only(yaw, 120);
+                        apply_yaw_only(sway_dir * 42.0f, 140);
                     }
                 };
 
