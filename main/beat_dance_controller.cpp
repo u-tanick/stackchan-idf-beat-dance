@@ -12,6 +12,7 @@
 #include <avatar/telepresence_face.hpp>
 #include <config_service/task_stack.hpp>
 #include <esp_log.h>
+#include <esp_random.h>
 #include <esp_timer.h>
 #include <nvs.h>
 #include <freertos/FreeRTOS.h>
@@ -112,6 +113,9 @@ std::uint32_t hsv_to_rgb24(float h_deg)
     case 4: r = t; g = 0; b = v; break;
     default: r = v; g = 0; b = q; break;
     }
+    // Gently balance WS2812's perceptually dominant green die (~0.78x) so yellow/orange/cyan
+    // stay warm & crisp instead of shifting lime-green while pure green remains bright & vivid.
+    g = static_cast<std::uint8_t>((static_cast<std::uint16_t>(g) * 200u) / 255u);
     return (static_cast<std::uint32_t>(r) << 16) |
            (static_cast<std::uint32_t>(g) << 8) |
            static_cast<std::uint32_t>(b);
@@ -164,19 +168,34 @@ void beat_dance_task(void*)
     float mouth_level = 0.0f;
     float led_flash = 0.0f;
     std::uint32_t led_flash_color = 0x00FF4020u;
+    std::uint32_t led_flash_hold_until_ms = 0;
+    std::uint32_t pad_led_lock_until_ms = 0;
     bool led_rainbow_burst = false;
     std::uint32_t led_rainbow_until_ms = 0;
 
-    // Vivid full-spectrum hue generator (jumps 65..155 deg per hit/pulse)
-    std::uint32_t color_rng = 0x5A17C3E9u;
-    float last_hue_deg = 15.0f;
+    // Vivid full-spectrum hue generator (hardware-RNG seeded; jumps 70..150 deg per hit
+    // so every consecutive press is unmistakably a different vivid color across
+    // red, orange, yellow, green, cyan, blue, purple, magenta, and pink).
+    std::uint32_t color_rng = esp_random();
+    if (color_rng == 0u) color_rng = 0x5A17C3E9u;
+    float last_hue_deg = static_cast<float>(esp_random() % 360u);
     auto next_vivid_color = [&]() -> std::uint32_t {
         color_rng ^= color_rng << 13;
         color_rng ^= color_rng >> 17;
         color_rng ^= color_rng << 5;
-        const float jump = 65.0f + static_cast<float>(color_rng % 91u); // 65..155 deg
+        const float jump = 70.0f + static_cast<float>(color_rng % 81u); // 70..150 deg
         last_hue_deg = std::fmod(last_hue_deg + jump, 360.0f);
         return hsv_to_rgb24(last_hue_deg);
+    };
+
+    // Launch a bright, power-safe (<= kLedMaxHit = 88/255) vivid pad flash with a short
+    // peak hold so led_task (30 Hz) always renders multiple crisp frames of the pad's
+    // chosen color before smooth decay, and lock out BEAT_EVENT_ENVELOPE color stomping.
+    auto trigger_pad_led = [&](std::uint32_t ts, float peak_flash, std::uint32_t hold_ms) {
+        led_flash = std::clamp(peak_flash, 0.85f, 1.0f);
+        led_flash_color = next_vivid_color();
+        led_flash_hold_until_ms = ts + hold_ms;
+        pad_led_lock_until_ms = ts + hold_ms + 60u;
     };
 
     float cmd_yaw = 0.0f;
@@ -396,10 +415,11 @@ void beat_dance_task(void*)
                         emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle),
                                        std::clamp(intensity * 0.85f, 0.35f, 1.0f));
                     }
-                    const float scaled_flash = std::clamp(intensity * sp.led_scale, 0.30f, 1.0f);
-                    if (scaled_flash > led_flash * 0.85f) {
+                    const float scaled_flash = std::clamp(intensity * sp.led_scale, 0.55f, 1.0f);
+                    if (now >= pad_led_lock_until_ms && scaled_flash > led_flash * 0.85f) {
                         led_flash = std::max(led_flash, scaled_flash);
                         led_flash_color = next_vivid_color();
+                        led_flash_hold_until_ms = std::max(led_flash_hold_until_ms, now + 80u);
                     }
                     const float sparkle_thresh = (multi_section_seen && current_section >= 2u) ? 0.42f : 0.55f;
                     if (intensity > sparkle_thresh) {
@@ -495,33 +515,29 @@ void beat_dance_task(void*)
                     drum_bounce_until_ms = now + 260u;
                     emit_drum_hand(0, vel);
                     emit_sparkles(now, 1u, false);
-                    led_flash = std::clamp((0.65f + 0.35f * vel) * sp.led_scale, 0.45f, 1.0f);
-                    led_flash_color = next_vivid_color();
-                    ESP_LOGI(kTag, "[SC:ACT_SERVO] kick pad=%u row=%u yaw=%.1f pitch=%.1f",
+                    trigger_pad_led(now, (0.88f + 0.12f * vel) * sp.led_scale, 120u);
+                    ESP_LOGI(kTag, "[SC:ACT_SERVO] kick pad=%u row=%u yaw=%.1f pitch=%.1f rgb=#%06lX",
                              static_cast<unsigned>(phys_pad), static_cast<unsigned>(phys_row),
-                             cmd_yaw, cmd_pitch);
+                             cmd_yaw, cmd_pitch, static_cast<unsigned long>(led_flash_color));
                 } else if (p.part_id == BEAT_PART_DRUM_SNARE) {
                     drive_row_1axis(65u);
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 260u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                     emit_sparkles(now, 2u, false);
-                    led_flash = std::clamp((0.60f + 0.35f * vel) * sp.led_scale, 0.45f, 1.0f);
-                    led_flash_color = next_vivid_color();
+                    trigger_pad_led(now, (0.86f + 0.14f * vel) * sp.led_scale, 120u);
                 } else if (p.part_id == BEAT_PART_DRUM_HIHAT) {
                     drive_row_1axis(90u);
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 180u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.55f);
-                    led_flash = std::max(led_flash, std::clamp(0.55f * sp.led_scale, 0.40f, 0.85f));
-                    led_flash_color = next_vivid_color();
+                    trigger_pad_led(now, 0.85f * sp.led_scale, 95u);
                 } else if (p.part_id == BEAT_PART_BASS) {
                     drive_row_1axis(75u);
                     drum_bounce_until_ms = now + 240u;
                     emit_drum_hand(0, std::clamp(vel * 0.85f, 0.35f, 1.0f));
                     mouth_level = std::max(mouth_level, 0.50f * vel);
-                    led_flash = std::clamp((0.68f + 0.30f * vel) * sp.led_scale, 0.48f, 1.0f);
-                    led_flash_color = next_vivid_color();
+                    trigger_pad_led(now, (0.88f + 0.12f * vel) * sp.led_scale, 120u);
                 } else if (p.part_id == BEAT_PART_CHORD) {
                     drive_row_1axis(75u);
                     hand_side_toggle = -hand_side_toggle;
@@ -529,23 +545,20 @@ void beat_dance_task(void*)
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.85f);
                     emit_sparkles(now, 1u, false);
                     mouth_level = std::max(mouth_level, 0.58f * vel);
-                    led_flash = std::clamp((0.68f + 0.30f * vel) * sp.led_scale, 0.48f, 1.0f);
-                    led_flash_color = next_vivid_color();
+                    trigger_pad_led(now, (0.88f + 0.12f * vel) * sp.led_scale, 120u);
                 } else if (p.part_id == BEAT_PART_MELODY) {
                     drive_row_1axis(75u);
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 220u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.75f);
                     mouth_level = std::max(mouth_level, 0.75f * vel);
-                    led_flash = std::clamp((0.65f + 0.30f * vel) * sp.led_scale, 0.45f, 1.0f);
-                    led_flash_color = next_vivid_color();
+                    trigger_pad_led(now, (0.86f + 0.14f * vel) * sp.led_scale, 120u);
                 } else if (p.part_id == BEAT_PART_DRUM_OTHER) {
                     drive_row_1axis(70u);
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 240u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
-                    led_flash = std::clamp(0.75f * sp.led_scale, 0.50f, 1.0f);
-                    led_flash_color = next_vivid_color();
+                    trigger_pad_led(now, 0.90f * sp.led_scale, 120u);
                 } else {
                     // General Sampler Pad hit
                     drive_row_1axis(75u);
@@ -553,8 +566,7 @@ void beat_dance_task(void*)
                     drum_bounce_until_ms = now + 240u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel);
                     mouth_level = std::max(mouth_level, 0.65f * vel);
-                    led_flash = std::clamp((0.72f * vel) * sp.led_scale, 0.45f, 1.0f);
-                    led_flash_color = next_vivid_color();
+                    trigger_pad_led(now, (0.88f + 0.12f * vel) * sp.led_scale, 120u);
                 }
                 break;
             }
@@ -589,9 +601,10 @@ void beat_dance_task(void*)
                                     apply_pitch_only(38.0f, 140, now + 320u, 0.0f);
                                     trigger_banzai(now, 440u);
                                 }
-                            } else {
-                                led_flash = std::max(led_flash, std::clamp(0.60f * sp.led_scale, 0.35f, 1.0f));
+                            } else if (now >= pad_led_lock_until_ms) {
+                                led_flash = std::max(led_flash, std::clamp(0.80f * sp.led_scale, 0.65f, 1.0f));
                                 led_flash_color = next_vivid_color();
+                                led_flash_hold_until_ms = std::max(led_flash_hold_until_ms, now + 80u);
                             }
                         }
                     }
@@ -611,6 +624,8 @@ void beat_dance_task(void*)
                 gater_until_ms = 0;
                 set_gater_override(false, 0u);
                 led_flash = 0.0f;
+                led_flash_hold_until_ms = 0;
+                pad_led_lock_until_ms = 0;
                 led_rainbow_burst = false;
                 is_idle = true;
                 apply_home(320);
@@ -646,8 +661,7 @@ void beat_dance_task(void*)
                         // Energetic alternating DJ turntable hand chop + sparkles + vivid LED flash
                         drum_bounce_until_ms = now + 300u;
                         emit_drum_hand(dir, intensity);
-                        led_flash = 0.92f;
-                        led_flash_color = next_vivid_color();
+                        trigger_pad_led(now, 0.92f, 100u);
                         emit_sparkles(now, 2u, fresh_start);
 
                         if (fresh_start && now >= scratch_bubble_cooldown_ms) {
@@ -761,6 +775,8 @@ void beat_dance_task(void*)
             is_idle = true;
             beat_env = parts_env = music_env = 0.0f;
             led_flash = 0.0f;
+            led_flash_hold_until_ms = 0;
+            pad_led_lock_until_ms = 0;
             led_rainbow_burst = false;
             apply_home(380);
             g_state->face.expression.store(static_cast<int>(avatar::Expression::Neutral),
@@ -810,10 +826,13 @@ void beat_dance_task(void*)
         }
 
         // --- Switchable LED Reaction Controller (+ Phase 2 Gater strobe override) ---
-        // Stay completely OFF (0,0,0) when idle/silent; light up ONLY in sync with
-        // real sound, beats, pad hits, or active FX, decaying cleanly back to OFF when quiet.
-        led_flash *= 0.82f; // Smooth ~200ms decay at 50 Hz
-        if (led_flash < 0.03f) led_flash = 0.0f;
+        // Stay completely OFF (0,0,0) when idle/silent; hold fresh pad hits at peak
+        // brightness briefly so led_task latches vivid full-hue colors, then decay cleanly
+        // back to OFF before entering the dim RGB565 (<12/255) quantization tail.
+        if (now >= led_flash_hold_until_ms) {
+            led_flash *= 0.80f;
+            if (led_flash < 0.14f) led_flash = 0.0f;
+        }
         if (led_rainbow_burst && now >= led_rainbow_until_ms) {
             led_rainbow_burst = false;
         }
@@ -860,9 +879,9 @@ void beat_dance_task(void*)
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(8, std::memory_order_relaxed);
                     g_state->led.brightness.store(kLedMaxHit, std::memory_order_relaxed);
-                } else if (led_flash >= 0.03f) {
+                } else if (led_flash >= 0.14f) {
                     const std::uint8_t br = static_cast<std::uint8_t>(
-                        std::clamp<float>(led_flash * static_cast<float>(kLedMaxHit), 0.0f, static_cast<float>(kLedMaxHit)));
+                        std::clamp<float>(led_flash * static_cast<float>(kLedMaxHit), 12.0f, static_cast<float>(kLedMaxHit)));
                     g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
                     g_state->led.color.store(led_flash_color, std::memory_order_relaxed);
                     g_state->led.brightness.store(br, std::memory_order_relaxed);
@@ -874,14 +893,22 @@ void beat_dance_task(void*)
                 break;
             }
             case LedReactionMode::MoodGlow: {
-                const float level = std::max(audio_env, led_flash * 0.85f) * cur_sp.led_scale;
+                // Vivid random pad flashes ALWAYS shine through in MoodGlow too;
+                // mood_rgb provides ambient key/mood glow between pad hits.
+                const float level = audio_env * cur_sp.led_scale;
                 if (led_rainbow_burst) {
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(8, std::memory_order_relaxed);
                     g_state->led.brightness.store(kLedMaxHit, std::memory_order_relaxed);
-                } else if (level >= 0.03f) {
+                } else if (led_flash >= 0.14f) {
                     const std::uint8_t br = static_cast<std::uint8_t>(
-                        std::clamp<float>(level * static_cast<float>(kLedMaxMood), 0.0f, static_cast<float>(kLedMaxMood)));
+                        std::clamp<float>(led_flash * static_cast<float>(kLedMaxHit), 12.0f, static_cast<float>(kLedMaxHit)));
+                    g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
+                    g_state->led.color.store(led_flash_color, std::memory_order_relaxed);
+                    g_state->led.brightness.store(br, std::memory_order_relaxed);
+                } else if (level >= 0.16f) {
+                    const std::uint8_t br = static_cast<std::uint8_t>(
+                        std::clamp<float>(level * static_cast<float>(kLedMaxMood), 12.0f, static_cast<float>(kLedMaxMood)));
                     g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
                     g_state->led.color.store(mood_rgb, std::memory_order_relaxed);
                     g_state->led.brightness.store(br, std::memory_order_relaxed);
@@ -894,7 +921,7 @@ void beat_dance_task(void*)
             }
             case LedReactionMode::Rainbow: {
                 const float level = std::max(audio_env, led_flash) * cur_sp.led_scale;
-                if (level >= 0.03f || led_rainbow_burst) {
+                if (level >= 0.16f || led_rainbow_burst) {
                     const float eff = led_rainbow_burst ? std::max(level, 0.90f) : level;
                     // Faster rainbow rotation at higher BPM / beat hits
                     const float base_ds = std::clamp<float>(4800.0f / bpm, 12.0f, 60.0f);
@@ -902,7 +929,7 @@ void beat_dance_task(void*)
                         std::clamp<float>(base_ds * (1.0f - 0.55f * std::min(eff, 1.0f)), 6.0f, 60.0f));
                     const std::uint8_t max_br = led_rainbow_burst ? kLedMaxHit : kLedMaxMood;
                     const std::uint8_t br = static_cast<std::uint8_t>(
-                        std::clamp<float>(eff * static_cast<float>(max_br), 0.0f, static_cast<float>(max_br)));
+                        std::clamp<float>(eff * static_cast<float>(max_br), 12.0f, static_cast<float>(max_br)));
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(period_ds, std::memory_order_relaxed);
                     g_state->led.brightness.store(br, std::memory_order_relaxed);
@@ -920,12 +947,14 @@ void beat_dance_task(void*)
         if (!is_idle && (now - last_diag_log_ms) >= 1000u) {
             last_diag_log_ms = now;
             ESP_LOGI(kTag,
-                     "[SC:ACT_SERVO] rx=%lu bpm=%.1f sec=S%u yaw=%.1f pitch=%.1f mouth=%.2f env(b=%.2f p=%.2f m=%.2f) led=%s fx(scr=%d gate=%d)",
+                     "[SC:ACT_SERVO] rx=%lu bpm=%.1f sec=S%u yaw=%.1f pitch=%.1f mouth=%.2f env(b=%.2f p=%.2f m=%.2f) led=%s(#%06lX br=%u) fx(scr=%d gate=%d)",
                      static_cast<unsigned long>(rx_count), bpm,
                      static_cast<unsigned>(current_section + 1u),
                      cmd_yaw, cmd_pitch, mouth_level,
                      beat_env, parts_env, music_env,
                      led_mode_label(current_led_mode()),
+                     static_cast<unsigned long>(g_state->led.color.load(std::memory_order_relaxed)),
+                     static_cast<unsigned>(g_state->led.brightness.load(std::memory_order_relaxed)),
                      static_cast<int>(scratch_active),
                      static_cast<int>(g_gater_override.load(std::memory_order_relaxed)));
         }

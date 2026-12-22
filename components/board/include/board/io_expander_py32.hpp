@@ -49,10 +49,15 @@ public:
     write_led_colors(const std::uint8_t* data, std::size_t count);
 
     // Pack an RGB888 value into the 16-bit RGB565 the PY32 LED RAM expects.
-    // Matches the upstream BSP's mapping (((r&0xF8)<<8) | ((g&0xFC)<<3) | (b>>3)).
+    // Rounded 5-6-5 quantization preserves hue balance at power-safe low
+    // brightness (truncation zeroes R/B below 8 while leaving 6-bit G lit
+    // down to 4) while keeping (0,0,0) -> 0x0000 exact.
     static constexpr std::uint16_t rgb565(std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept
     {
-        return static_cast<std::uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+        const std::uint16_t r5 = static_cast<std::uint16_t>((static_cast<std::uint16_t>(r) * 31u + 127u) / 255u);
+        const std::uint16_t g6 = static_cast<std::uint16_t>((static_cast<std::uint16_t>(g) * 63u + 127u) / 255u);
+        const std::uint16_t b5 = static_cast<std::uint16_t>((static_cast<std::uint16_t>(b) * 31u + 127u) / 255u);
+        return static_cast<std::uint16_t>((r5 << 11) | (g6 << 5) | b5);
     }
 
     // Toggle the refresh bit so the PY32 latches the RAM contents out onto
