@@ -23,6 +23,9 @@ inline void pack_rgb565_le(std::uint8_t* out, std::uint8_t r, std::uint8_t g, st
 tl::expected<void, Error> Py32LedStrip::begin()
 {
     pushed_once_ = false;
+    // Configure PY32 Pin 13 (Output + Pull-up + Push-pull) BEFORE setting LED
+    // count so PY32 actually shifts WS2812 bits onto the physical 12-LED bar.
+    if (auto r = expander_->init_led_pin(); !r) return r;
     if (auto r = expander_->set_led_count(count_); !r) return r;
     clear();
     return show();
@@ -52,8 +55,14 @@ tl::expected<void, Error> Py32LedStrip::show()
     if (pushed_once_ && std::memcmp(buf_.data(), last_buf_.data(), n_bytes) == 0) {
         return {};
     }
-    if (auto r = expander_->write_led_colors(buf_.data(), count_); !r) return r;
-    if (auto r = expander_->refresh_leds(); !r) return r;
+    if (auto r = expander_->write_led_colors(buf_.data(), count_); !r) {
+        (void)expander_->ensure_led_pin_ready();
+        return r;
+    }
+    if (auto r = expander_->refresh_leds(); !r) {
+        (void)expander_->ensure_led_pin_ready();
+        return r;
+    }
     std::memcpy(last_buf_.data(), buf_.data(), n_bytes);
     pushed_once_ = true;
     return {};

@@ -169,9 +169,9 @@ void dump_internal_i2c_registers()
         // registers (input/output/config/dir/intr/LED PWM) so the dump is
         // tiny but it tells us if any GPIO state is unexpected.
         { "AW9523",  0x58, 0x00, 0x13, 100'000 },
-        // PY32 on the Stack-chan base. See docs/py32_ioexpander.md §2 — we
-        // documented 0x00-0x40 as the used range (GPIO + ADC + PWM + LED).
-        { "PY32",    0x6F, 0x00, 0x41, 100'000 },
+        // PY32 on the Stack-chan base. Dump 0x00-0x47 (GPIO + ADC + PWM +
+        // REG_LED_CFG 0x24 + all 12 LED RGB565 RAM slots 0x30-0x47).
+        { "PY32",    0x6F, 0x00, 0x48, 100'000 },
     };
 
     ESP_LOGI(kTag, "internal-I2C register dump start");

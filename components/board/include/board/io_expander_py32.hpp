@@ -16,6 +16,11 @@ public:
     static constexpr std::uint32_t kI2cFreq = 100'000;
 
     static constexpr std::uint8_t kPinServoPowerEnable = 0;
+    // M5 Stack-chan base wires the 12-LED WS2812 strip to PY32 Pin 13 (bit 5
+    // of high GPIO registers). After a PY32 cold boot/reset, Pin 13 defaults
+    // to Input + Open-Drain, so LED RAM writes ACK while physical LEDs never
+    // shift out new colors until Pin 13 is configured Output + Pull-up + Push-pull.
+    static constexpr std::uint8_t kPinRgbLed = 13;
 
     // M5 Stack-chan base mounts 12 WS2812 NeoPixels on the back, driven by
     // the PY32 MCU on its IO14 pin and exposed via I2C as a small RAM (RGB565
@@ -28,7 +33,14 @@ public:
 
     tl::expected<void, Error> set_direction(std::uint8_t pin, bool output);
     tl::expected<void, Error> set_pull_up(std::uint8_t pin, bool enable);
+    tl::expected<void, Error> set_drive_mode(std::uint8_t pin, bool open_drain);
     tl::expected<void, Error> digital_write(std::uint8_t pin, bool level);
+
+    // Configure PY32 Pin 13 (WS2812 data line) as Output + Pull-down OFF +
+    // Pull-up ON + Push-pull, matching the official StackChan BSP.
+    tl::expected<void, Error> init_led_pin();
+    // Re-initialize Pin 13 and LED count if PY32 ever lost Pin 13 output/push-pull state.
+    tl::expected<void, Error> ensure_led_pin_ready();
 
     // Set how many of the up-to-32 LEDs are active (the rest are ignored even
     // if data is written into their slots). Writes the count to REG_LED_CFG

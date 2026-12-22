@@ -260,6 +260,8 @@ tl::expected<Board, Error> Board::begin()
             return tl::unexpected{r.error()};
         if (auto r = expander->set_pull_up(Py32Expander::kPinServoPowerEnable, true); !r)
             return tl::unexpected{r.error()};
+        if (auto r = expander->set_drive_mode(Py32Expander::kPinServoPowerEnable, /*open_drain=*/false); !r)
+            return tl::unexpected{r.error()};
         if (auto r = expander->digital_write(Py32Expander::kPinServoPowerEnable, false); !r)
             return tl::unexpected{r.error()};
     } else {

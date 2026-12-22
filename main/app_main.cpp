@@ -29,6 +29,7 @@
 #include "avatar_vm/storage.hpp"
 #include "board/audio_module_es8388.hpp"
 #include "board/board.hpp"
+#include "board/led_strip.hpp"
 #include "board/si12t_touch.hpp"
 #include "config_service/config_service.hpp"
 #include "config_service/config_store.hpp"
@@ -260,6 +261,22 @@ extern "C" void app_main()
     // kind (the Module Audio probe below) are folded into this local copy in
     // one place; everything downstream reads the profile, not board.kind().
     stackchan::board::BoardProfile profile = stackchan::board::profile_for(board.kind());
+
+    // Brief 2-color power-safe boot self-test on the physical LED bar right after
+    // Board::begin() (before any runtime tasks touch m5::In_I2C) so RED -> BLUE -> OFF
+    // visibly confirm PY32 Pin 13 is driving the 12-LED WS2812 strip cleanly.
+    if (auto* strip = board.led_strip(); strip != nullptr) {
+        strip->fill(80, 0, 0);
+        const bool r_ok = strip->show().has_value();
+        vTaskDelay(pdMS_TO_TICKS(150));
+        strip->fill(0, 0, 80);
+        const bool b_ok = strip->show().has_value();
+        vTaskDelay(pdMS_TO_TICKS(150));
+        strip->clear();
+        const bool off_ok = strip->show().has_value();
+        ESP_LOGI(kTag, "[SC:LED] boot self-test RED(150ms)->BLUE(150ms)->OFF (r=%d b=%d off=%d)",
+                 r_ok ? 1 : 0, b_ok ? 1 : 0, off_ok ? 1 : 0);
+    }
 
     // Reserve the conversation task's internal-RAM speaker ring *now*, before
     // anything else has a chance to chew up DRAM. The conversation task itself
