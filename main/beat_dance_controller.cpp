@@ -29,6 +29,14 @@ constexpr std::uint8_t kLedOff      = 0;
 constexpr std::uint8_t kLedSolid    = 1;
 constexpr std::uint8_t kLedGradient = 3;
 
+// Step 0 M5Base power safety ceilings (keeps PY32 12-LED peak < 130 mA, preventing AXP2101 UVLO)
+constexpr std::uint8_t kLedMaxHit     = 88u; // Vivid pad/kick hits & voice rainbow bursts
+constexpr std::uint8_t kLedMaxMood    = 76u; // Mood glow & continuous rainbow
+constexpr std::uint8_t kLedMaxGater   = 70u; // Gater strobe (1-2 channel colors, no white)
+constexpr std::uint8_t kLedMaxSpeedUp = 80u; // Step 2 SPEED UP! shimmer
+constexpr std::uint8_t kLedMaxSpeedDn = 68u; // Step 2 SLOW... deep pulse
+constexpr std::uint16_t kMinSafeServoMs = 115u; // Soften dual-SCS0009 inrush overlap
+
 struct RxEvent {
     beat_dance_packet_t pkt;
     std::int8_t rssi;
@@ -146,6 +154,15 @@ void beat_dance_task(void*)
     bool last_gater_strobe_on = false;
     std::uint8_t gater_color_step = 0;
 
+    // Step 2: Master turntable speed/pitch FX state
+    bool speed_fx_active = false;
+    std::uint8_t speed_fx_val = 128u;
+    std::uint32_t speed_fx_until_ms = 0;
+    std::uint32_t speed_bubble_cooldown_ms = 0;
+    std::uint32_t last_speed_motion_ms = 0;
+    std::int8_t last_speed_dir = 0;
+    bool speed_nod_phase = false;
+
     float beat_env = 0.0f;
     float parts_env = 0.0f;
     float music_env = 0.0f;
@@ -211,7 +228,7 @@ void beat_dance_task(void*)
     auto apply_servo = [&](float yaw, float pitch, std::uint16_t move_ms) {
         cmd_yaw = clamp_deg(yaw, g_limits.yaw_min_deg, g_limits.yaw_max_deg);
         cmd_pitch = clamp_deg(pitch, g_limits.pitch_min_deg, g_limits.pitch_max_deg);
-        cmd_move_ms = std::clamp<std::uint16_t>(move_ms, 80, 500);
+        cmd_move_ms = std::clamp<std::uint16_t>(move_ms, kMinSafeServoMs, 500);
         g_state->servo.target_yaw_deg.store(cmd_yaw, std::memory_order_relaxed);
         g_state->servo.target_pitch_deg.store(cmd_pitch, std::memory_order_relaxed);
         g_state->servo.move_time_ms.store(cmd_move_ms, std::memory_order_relaxed);
@@ -265,8 +282,8 @@ void beat_dance_task(void*)
                     is_idle = false;
                 }
 
-                // Adaptive rising-edge onset detector for zero-config Audio Beat & Music dancing (#1)
-                const float energy = std::max(b, m * 0.85f);
+                // Adaptive rising-edge onset detector for zero-config Audio Beat, Synth Parts & Music (#1 + Step 0)
+                const float energy = std::max({b, pt * 0.80f, m * 0.85f});
                 const bool strong_onset = (energy > 0.18f) &&
                                           (energy > beat_avg + 0.10f) &&
                                           (now - last_onset_ms >= 150u);
@@ -377,13 +394,60 @@ void beat_dance_task(void*)
                 } else if (p.part_id == BEAT_PART_DRUM_HIHAT) {
                     // Hi-hat / Shaker: subtle upward micro-bounce + quick hand tap + vivid twinkle
                     if (!scratch_active && (now - last_pad_servo_ms >= 90u)) {
-                        apply_servo(cmd_yaw, 5.0f * vel * sp.servo_scale, 95);
+                        apply_servo(cmd_yaw, 5.0f * vel * sp.servo_scale, kMinSafeServoMs);
                         last_pad_servo_ms = now;
                     }
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 180u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.55f);
                     led_flash = std::max(led_flash, std::clamp(0.55f * sp.led_scale, 0.40f, 0.85f));
+                    led_flash_color = next_vivid_color();
+                } else if (p.part_id == BEAT_PART_BASS) {
+                    // Step 0: Bass synth hit -> punchy low groove nod + hand pop + vivid full-hue LED
+                    if (!scratch_active && (now - last_pad_servo_ms >= 75u)) {
+                        sway_dir = -sway_dir;
+                        apply_servo(sway_dir * (8.0f + 5.0f * vel) * sp.servo_scale,
+                                    -(9.0f + 6.0f * vel) * sp.servo_scale, 120);
+                        last_pad_servo_ms = now;
+                        nod_down = true;
+                        nod_return_at_ms = now + std::min<std::uint32_t>(half_beat_ms, 165u);
+                    }
+                    drum_bounce_until_ms = now + 240u;
+                    emit_drum_hand(0, std::clamp(vel * 0.85f, 0.35f, 1.0f));
+                    mouth_level = std::max(mouth_level, 0.50f * vel);
+                    led_flash = std::clamp((0.68f + 0.30f * vel) * sp.led_scale, 0.48f, 1.0f);
+                    led_flash_color = next_vivid_color();
+                } else if (p.part_id == BEAT_PART_CHORD) {
+                    // Step 0: Chord synth hit -> expressive wide yaw sway + hand bounce + sparkles + vivid LED
+                    if (!scratch_active && (now - last_pad_servo_ms >= 75u)) {
+                        sway_dir = -sway_dir;
+                        apply_servo(sway_dir * (12.0f + 8.0f * vel) * sp.servo_scale,
+                                    4.0f * vel * sp.servo_scale, 130);
+                        last_pad_servo_ms = now;
+                        nod_down = false;
+                    }
+                    hand_side_toggle = -hand_side_toggle;
+                    drum_bounce_until_ms = now + 260u;
+                    emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.85f);
+                    emit_sparkles(now, 1u, false);
+                    mouth_level = std::max(mouth_level, 0.58f * vel);
+                    led_flash = std::clamp((0.68f + 0.30f * vel) * sp.led_scale, 0.48f, 1.0f);
+                    led_flash_color = next_vivid_color();
+                } else if (p.part_id == BEAT_PART_MELODY) {
+                    // Step 0: Melody synth hit -> lively pitch-tracked tilt + nimble hand tap + lip-sync + vivid LED
+                    if (!scratch_active && (now - last_pad_servo_ms >= 75u)) {
+                        sway_dir = -sway_dir;
+                        const float note_tilt = std::clamp((static_cast<int>(p.note_number) - 60) * 0.55f, -6.0f, 8.0f);
+                        apply_servo(sway_dir * (9.0f + 6.0f * vel) * sp.servo_scale,
+                                    note_tilt * sp.servo_scale, 120);
+                        last_pad_servo_ms = now;
+                        nod_down = false;
+                    }
+                    hand_side_toggle = -hand_side_toggle;
+                    drum_bounce_until_ms = now + 220u;
+                    emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), vel * 0.75f);
+                    mouth_level = std::max(mouth_level, 0.75f * vel);
+                    led_flash = std::clamp((0.65f + 0.30f * vel) * sp.led_scale, 0.45f, 1.0f);
                     led_flash_color = next_vivid_color();
                 } else if (p.part_id == BEAT_PART_DRUM_OTHER) {
                     // Crash / Ride (pads 9, 10) vs Toms (pads 4..6)
@@ -484,6 +548,10 @@ void beat_dance_task(void*)
                 drum_bounce_until_ms = 0;
                 scratch_active = false;
                 scratch_until_ms = 0;
+                speed_fx_active = false;
+                speed_fx_val = 128u;
+                speed_fx_until_ms = 0;
+                last_speed_dir = 0;
                 gater_until_ms = 0;
                 set_gater_override(false, 0u);
                 led_flash = 0.0f;
@@ -514,9 +582,9 @@ void beat_dance_task(void*)
                         last_active_ms = now;
                         is_idle = false;
 
-                        // Rapid DJ left-right Yaw head-shake proportional to scratch stroke
+                        // Rapid DJ left-right Yaw head-shake proportional to scratch stroke (power-safe >=115ms)
                         const float yaw = static_cast<float>(dir) * (16.0f + 10.0f * intensity);
-                        apply_servo(yaw, -4.0f, 85);
+                        apply_servo(yaw, -4.0f, kMinSafeServoMs);
                         last_pad_servo_ms = now;
                         nod_down = false;
 
@@ -552,6 +620,34 @@ void beat_dance_task(void*)
                         gater_until_ms = 0;
                         last_gater_strobe_on = false;
                         ESP_LOGI(kTag, "[SC:ACT_FX] GATER OFF");
+                    }
+                } else if (p.part_id == BEAT_FX_SPEED) {
+                    // Step 2: Master turntable speed/pitch choreography
+                    const bool active = (p.note_number != 0);
+                    if (active) {
+                        speed_fx_active = true;
+                        speed_fx_val = p.velocity;
+                        speed_fx_until_ms = now + 4000u;
+                        last_active_ms = now;
+                        is_idle = false;
+                        const std::int8_t sdir =
+                            (p.velocity > 134u) ? 1 : (p.velocity < 122u) ? -1 : 0;
+                        if (sdir != 0 && (sdir != last_speed_dir || now >= speed_bubble_cooldown_ms)) {
+                            last_speed_dir = sdir;
+                            speed_bubble_cooldown_ms = now + 1100u;
+                            g_state->set_balloon_text(sdir > 0 ? "SPEED UP!" : "SLOW...", /*hold_ms=*/850);
+                            ESP_LOGI(kTag, "[SC:ACT_FX] %s val=%u bpm=%.1f",
+                                     sdir > 0 ? "SPEED UP!" : "SLOW...",
+                                     static_cast<unsigned>(p.velocity), bpm);
+                        }
+                    } else {
+                        if (speed_fx_active) {
+                            ESP_LOGI(kTag, "[SC:ACT_FX] speed end -> 100%%");
+                        }
+                        speed_fx_active = false;
+                        speed_fx_val = 128u;
+                        speed_fx_until_ms = 0;
+                        last_speed_dir = 0;
                     }
                 }
                 break;
@@ -616,15 +712,47 @@ void beat_dance_task(void*)
             }
         }
 
-        // Auto-expire scratch / gater safety timeouts if a release packet was ever lost
+        // Auto-expire scratch / speed / gater safety timeouts if a release packet was ever lost
         if (scratch_active && now >= scratch_until_ms) {
             scratch_active = false;
             apply_servo(0.0f, 0.0f, 180);
+        }
+        if (speed_fx_active && speed_fx_until_ms != 0 && now >= speed_fx_until_ms) {
+            speed_fx_active = false;
+            speed_fx_val = 128u;
+            speed_fx_until_ms = 0;
+            last_speed_dir = 0;
         }
         if (g_gater_override.load(std::memory_order_relaxed) && gater_until_ms != 0 && now >= gater_until_ms) {
             set_gater_override(false, 0u);
             gater_until_ms = 0;
             last_gater_strobe_on = false;
+        }
+
+        // Step 2: Continuous Speed Up / Slow Down turntable choreography
+        const bool speed_up = speed_fx_active && (speed_fx_val > 134u);
+        const bool speed_down = speed_fx_active && (speed_fx_val < 122u);
+        if (speed_up && !scratch_active) {
+            if ((now - last_speed_motion_ms) >= 155u) {
+                last_speed_motion_ms = now;
+                speed_nod_phase = !speed_nod_phase;
+                sway_dir = -sway_dir;
+                apply_servo(sway_dir * 14.0f, speed_nod_phase ? -10.0f : 7.0f, kMinSafeServoMs);
+                last_pad_servo_ms = now;
+                nod_down = false;
+                hand_side_toggle = -hand_side_toggle;
+                drum_bounce_until_ms = now + 200u;
+                emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), 0.85f);
+                emit_sparkles(now, 2u, false);
+            }
+        } else if (speed_down && !scratch_active) {
+            if ((now - last_speed_motion_ms) >= 420u) {
+                last_speed_motion_ms = now;
+                sway_dir = -sway_dir;
+                apply_servo(sway_dir * 11.0f, -13.0f, 360);
+                last_pad_servo_ms = now;
+                nod_down = false;
+            }
         }
 
         // Spring-back rebound from downward nod so the head visibly bounces on the beat
@@ -634,7 +762,7 @@ void beat_dance_task(void*)
         }
 
         // Graceful idle return when audio stops for > 1.8 s (regardless of section)
-        if (!is_idle && !scratch_active && !g_gater_override.load(std::memory_order_relaxed) &&
+        if (!is_idle && !scratch_active && !speed_fx_active && !g_gater_override.load(std::memory_order_relaxed) &&
             last_active_ms != 0 && (now - last_active_ms) > 1800u) {
             is_idle = true;
             beat_env = parts_env = music_env = 0.0f;
@@ -675,10 +803,15 @@ void beat_dance_task(void*)
         }
         const float raw_hand_energy =
             is_idle ? 0.0f : std::max({beat_env, parts_env, music_env, led_flash * 0.6f});
-        const float hand_energy = std::clamp(raw_hand_energy * cur_sp.hand_scale, 0.0f, 1.0f);
+        const float hand_energy = std::clamp(
+            (speed_up ? std::max(raw_hand_energy, 0.90f)
+             : speed_down ? std::max(raw_hand_energy * 0.55f, 0.35f)
+                          : raw_hand_energy) * cur_sp.hand_scale,
+            0.0f, 1.0f);
         g_state->face.hand_mode.store(static_cast<std::uint8_t>(hand_mode), std::memory_order_relaxed);
         g_state->face.hand_energy.store(hand_energy, std::memory_order_relaxed);
-        g_state->face.beat_bpm.store(bpm, std::memory_order_relaxed);
+        g_state->face.beat_bpm.store(speed_down ? std::max(45.0f, bpm * 0.70f) : bpm,
+                                     std::memory_order_relaxed);
 
         // Keep Neutral as the main expression during normal playback, beats, and regular drum/pad
         // hits (reserving Surprised for Voice one-shot shouts, Crash hits, and S4 DROP! impact).
@@ -699,8 +832,8 @@ void beat_dance_task(void*)
         const float audio_env = std::max({beat_env, parts_env, music_env});
         const std::uint32_t mood_rgb = mood_base_color(key_valid, is_minor, musical_key);
         if (g_gater_override.load(std::memory_order_relaxed)) {
-            // Phase 2 (#3) Gater: BPM-synced 16th/8th-note strobe (bright White/Cyan/Magenta <-> OFF 0,0,0)
-            // plus tight subtle rhythmic head & hand chop!
+            // Phase 2 (#3) + Step 0 Power-Safe Gater: BPM-synced 16th/8th-note strobe using
+            // vivid 1-2 channel colors (no all-3-channel white) capped at <=70/255 (<130mA peak).
             const std::uint8_t gparam = g_gater_intensity.load(std::memory_order_relaxed);
             const float beat_ms = 60000.0f / std::clamp(bpm, 50.0f, 220.0f);
             const float step_ms = (gparam >= 45u) ? (beat_ms * 0.25f) : (beat_ms * 0.50f);
@@ -709,25 +842,40 @@ void beat_dance_task(void*)
             const std::uint32_t slot = now / half_ms;
             const bool strobe_on = (slot & 1u) == 0u;
             if (strobe_on && !last_gater_strobe_on) {
-                gater_color_step = static_cast<std::uint8_t>((gater_color_step + 1u) % 3u);
+                gater_color_step = static_cast<std::uint8_t>((gater_color_step + 1u) % 4u);
                 if (!scratch_active) {
                     hand_side_toggle = -hand_side_toggle;
                     drum_bounce_until_ms = now + 120u;
                     emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), 0.45f);
-                    apply_servo(cmd_yaw * 0.7f, (hand_side_toggle > 0) ? -4.5f : 3.5f, 85);
+                    apply_servo(cmd_yaw * 0.7f, (hand_side_toggle > 0) ? -4.5f : 3.5f, kMinSafeServoMs);
                     last_pad_servo_ms = now;
                 }
             }
             last_gater_strobe_on = strobe_on;
-            static constexpr std::uint32_t kStrobePalette[3] = {
-                0x00FFFFFFu, // crisp white
-                0x0020F0FFu, // electric cyan
-                0x00FF20D8u, // neon magenta
+            static constexpr std::uint32_t kStrobePalette[4] = {
+                0x0000F0FFu, // electric cyan (G+B)
+                0x00FF00D8u, // neon magenta (R+B)
+                0x00FFE000u, // acid yellow (R+G)
+                0x0000FF40u, // rave green (G)
             };
             g_state->led.mode.store(strobe_on ? kLedSolid : kLedOff, std::memory_order_relaxed);
             g_state->led.color.store(strobe_on ? kStrobePalette[gater_color_step] : 0u,
                                      std::memory_order_relaxed);
-            g_state->led.brightness.store(strobe_on ? 235u : 0u, std::memory_order_relaxed);
+            g_state->led.brightness.store(strobe_on ? kLedMaxGater : 0u, std::memory_order_relaxed);
+        } else if (speed_up) {
+            // Step 2 SPEED UP!: power-safe bright cyan/yellow/rainbow shimmer (<= 80/255)
+            g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
+            g_state->led.gradient_period_ds.store(6, std::memory_order_relaxed);
+            g_state->led.brightness.store(kLedMaxSpeedUp, std::memory_order_relaxed);
+        } else if (speed_down) {
+            // Step 2 SLOW...: power-safe deep purple/blue slow pulse (<= 68/255)
+            const float pulse = 0.55f + 0.45f * std::sin(static_cast<float>(now) * 0.0045f);
+            const std::uint8_t br = static_cast<std::uint8_t>(
+                std::clamp<float>(pulse * static_cast<float>(kLedMaxSpeedDn), 24.0f, static_cast<float>(kLedMaxSpeedDn)));
+            const std::uint32_t col = ((now / 700u) & 1u) ? 0x005818FFu : 0x001840FFu;
+            g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
+            g_state->led.color.store(col, std::memory_order_relaxed);
+            g_state->led.brightness.store(br, std::memory_order_relaxed);
         } else {
             const auto lmode = current_led_mode();
             switch (lmode) {
@@ -736,10 +884,10 @@ void beat_dance_task(void*)
                 if (led_rainbow_burst) {
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(8, std::memory_order_relaxed);
-                    g_state->led.brightness.store(195, std::memory_order_relaxed);
+                    g_state->led.brightness.store(kLedMaxHit, std::memory_order_relaxed);
                 } else if (led_flash >= 0.03f) {
                     const std::uint8_t br = static_cast<std::uint8_t>(
-                        std::clamp<float>(led_flash * 235.0f, 0.0f, 235.0f));
+                        std::clamp<float>(led_flash * static_cast<float>(kLedMaxHit), 0.0f, static_cast<float>(kLedMaxHit)));
                     g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
                     g_state->led.color.store(led_flash_color, std::memory_order_relaxed);
                     g_state->led.brightness.store(br, std::memory_order_relaxed);
@@ -755,10 +903,10 @@ void beat_dance_task(void*)
                 if (led_rainbow_burst) {
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(8, std::memory_order_relaxed);
-                    g_state->led.brightness.store(195, std::memory_order_relaxed);
+                    g_state->led.brightness.store(kLedMaxHit, std::memory_order_relaxed);
                 } else if (level >= 0.03f) {
                     const std::uint8_t br = static_cast<std::uint8_t>(
-                        std::clamp<float>(level * 220.0f, 0.0f, 220.0f));
+                        std::clamp<float>(level * static_cast<float>(kLedMaxMood), 0.0f, static_cast<float>(kLedMaxMood)));
                     g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
                     g_state->led.color.store(mood_rgb, std::memory_order_relaxed);
                     g_state->led.brightness.store(br, std::memory_order_relaxed);
@@ -777,8 +925,9 @@ void beat_dance_task(void*)
                     const float base_ds = std::clamp<float>(4800.0f / bpm, 12.0f, 60.0f);
                     const std::uint8_t period_ds = static_cast<std::uint8_t>(
                         std::clamp<float>(base_ds * (1.0f - 0.55f * std::min(eff, 1.0f)), 6.0f, 60.0f));
+                    const std::uint8_t max_br = led_rainbow_burst ? kLedMaxHit : kLedMaxMood;
                     const std::uint8_t br = static_cast<std::uint8_t>(
-                        std::clamp<float>(eff * 210.0f, 0.0f, 210.0f));
+                        std::clamp<float>(eff * static_cast<float>(max_br), 0.0f, static_cast<float>(max_br)));
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(period_ds, std::memory_order_relaxed);
                     g_state->led.brightness.store(br, std::memory_order_relaxed);
@@ -796,14 +945,15 @@ void beat_dance_task(void*)
         if (!is_idle && (now - last_diag_log_ms) >= 1000u) {
             last_diag_log_ms = now;
             ESP_LOGI(kTag,
-                     "[SC:ACT_SERVO] rx=%lu bpm=%.1f sec=S%u yaw=%.1f pitch=%.1f mouth=%.2f env(b=%.2f p=%.2f m=%.2f) led=%s fx(scr=%d gate=%d)",
+                     "[SC:ACT_SERVO] rx=%lu bpm=%.1f sec=S%u yaw=%.1f pitch=%.1f mouth=%.2f env(b=%.2f p=%.2f m=%.2f) led=%s fx(scr=%d gate=%d spd=%u)",
                      static_cast<unsigned long>(rx_count), bpm,
                      static_cast<unsigned>(current_section + 1u),
                      cmd_yaw, cmd_pitch, mouth_level,
                      beat_env, parts_env, music_env,
                      led_mode_label(current_led_mode()),
                      static_cast<int>(scratch_active),
-                     static_cast<int>(g_gater_override.load(std::memory_order_relaxed)));
+                     static_cast<int>(g_gater_override.load(std::memory_order_relaxed)),
+                     static_cast<unsigned>(speed_fx_active ? speed_fx_val : 128u));
         }
 
         vTaskDelayUntil(&last_wake, kTickPeriod);
