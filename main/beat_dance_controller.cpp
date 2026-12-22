@@ -205,8 +205,32 @@ void beat_dance_task(void*)
     int hand_side_toggle = 1;
     bool is_idle = true;
 
+    // Randomly choose Happy vs Surprised on Banzai (50/50 PRNG, cap streak at 2)
+    bool last_banzai_happy = false;
+    std::uint8_t banzai_expr_streak = 0;
+    auto pick_banzai_expression = [&]() -> avatar::Expression {
+        color_rng ^= color_rng << 13;
+        color_rng ^= color_rng >> 17;
+        color_rng ^= color_rng << 5;
+        bool happy = ((color_rng & 1u) != 0u);
+        if (happy == last_banzai_happy) {
+            if (banzai_expr_streak >= 2u) {
+                happy = !happy;
+                banzai_expr_streak = 1u;
+            } else {
+                ++banzai_expr_streak;
+            }
+        } else {
+            banzai_expr_streak = 1u;
+        }
+        last_banzai_happy = happy;
+        return happy ? avatar::Expression::Happy : avatar::Expression::Surprised;
+    };
+
     auto trigger_banzai = [&](std::uint32_t ts, std::uint32_t duration_ms) {
         banzai_until_ms = ts + duration_ms;
+        const auto expr = pick_banzai_expression();
+        g_state->face.expression.store(static_cast<int>(expr), std::memory_order_relaxed);
         g_state->face.hand_mode.store(static_cast<std::uint8_t>(avatar::HandMode::Banzai),
                                       std::memory_order_relaxed);
         g_state->face.hand_trigger_seq.fetch_add(1u, std::memory_order_release);
@@ -338,7 +362,7 @@ void beat_dance_task(void*)
                 const float vel = std::clamp(p.velocity / 127.0f, 0.25f, 1.0f);
 
                 if (p.part_id == BEAT_PART_VOICE_SHOT) {
-                    // Voice one-shot shout (#2): Surprised + Banzai + manga bubble + rainbow burst!
+                    // Voice one-shot shout (#2): Happy/Surprised (50/50) + Banzai + manga bubble + rainbow burst!
                     const char* shout = voice_shout_text(p.note_number);
                     if (shout) {
                         g_state->set_balloon_text(shout, /*hold_ms=*/950);
@@ -348,8 +372,6 @@ void beat_dance_task(void*)
                     mouth_level = 1.0f;
                     shout_until_ms = now + 720u;
                     trigger_banzai(now, 780u);
-                    g_state->face.expression.store(static_cast<int>(avatar::Expression::Surprised),
-                                                   std::memory_order_relaxed);
                     if (!scratch_active) {
                         apply_servo(0.0f, 10.0f, 110);
                         last_pad_servo_ms = now;
@@ -460,8 +482,6 @@ void beat_dance_task(void*)
                         }
                         shout_until_ms = std::max(shout_until_ms, now + 520u);
                         trigger_banzai(now, 580u);
-                        g_state->face.expression.store(static_cast<int>(avatar::Expression::Surprised),
-                                                       std::memory_order_relaxed);
                         led_flash = 1.0f;
                         led_rainbow_burst = true;
                         led_rainbow_until_ms = now + 500u;
@@ -678,7 +698,7 @@ void beat_dance_task(void*)
                              static_cast<unsigned>(sec + 1u), static_cast<unsigned>(prev_sec + 1u));
                     const bool active_transport = ((p.flags & BEAT_FLAG_PLAYING) != 0) || !is_idle;
                     if (sec == 3u && prev_sec != 3u) {
-                        // S4 Drop impact: "DROP!" bubble + Surprised + Banzai + rainbow + sparkles!
+                        // S4 Drop impact: "DROP!" bubble + Happy/Surprised (50/50) + Banzai + rainbow + sparkles!
                         last_active_ms = now;
                         is_idle = false;
                         g_state->set_balloon_text("DROP!", /*hold_ms=*/900);
@@ -686,8 +706,6 @@ void beat_dance_task(void*)
                         shout_until_ms = now + 620u;
                         last_s4_banzai_ms = now;
                         trigger_banzai(now, 740u);
-                        g_state->face.expression.store(static_cast<int>(avatar::Expression::Surprised),
-                                                       std::memory_order_relaxed);
                         if (!scratch_active) {
                             apply_servo(0.0f, 12.0f, 120);
                             last_pad_servo_ms = now;
@@ -814,8 +832,8 @@ void beat_dance_task(void*)
                                      std::memory_order_relaxed);
 
         // Keep Neutral as the main expression during normal playback, beats, and regular drum/pad
-        // hits (reserving Surprised for Voice one-shot shouts, Crash hits, and S4 DROP! impact).
-        if (!is_idle && now >= shout_until_ms) {
+        // hits (reserving Happy/Surprised 50/50 for Banzai: Voice shouts, Crash hits, and S4 Drop).
+        if (!is_idle && now >= shout_until_ms && now >= banzai_until_ms) {
             g_state->face.expression.store(static_cast<int>(avatar::Expression::Neutral),
                                            std::memory_order_relaxed);
         }
