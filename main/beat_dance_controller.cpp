@@ -13,6 +13,7 @@
 #include <config_service/task_stack.hpp>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <nvs.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -22,6 +23,9 @@ namespace stackchan::app::beat_dance {
 namespace {
 
 constexpr const char* kTag = "beat-dance";
+constexpr const char* kNvsNamespace = "beat_dance";
+constexpr const char* kNvsKeyFaceStyle = "face_style";
+constexpr const char* kNvsKeyHandsEn   = "hands_en";
 constexpr TickType_t kTickPeriod = pdMS_TO_TICKS(20); // 50 Hz (matches servo_task)
 
 // Led modes matching main/led_task.cpp
@@ -234,6 +238,18 @@ void beat_dance_task(void*)
         g_state->face.hand_mode.store(static_cast<std::uint8_t>(avatar::HandMode::Banzai),
                                       std::memory_order_relaxed);
         g_state->face.hand_trigger_seq.fetch_add(1u, std::memory_order_release);
+
+        // Rare 360-degree full-face spin gag (~28% random chance, random CW/CCW)
+        color_rng ^= color_rng << 13;
+        color_rng ^= color_rng >> 17;
+        color_rng ^= color_rng << 5;
+        if ((color_rng % 100u) < 28u) {
+            const std::int8_t dir = (((color_rng >> 16) & 1u) != 0u) ? 1 : -1;
+            g_state->face.spin_dir.store(dir, std::memory_order_relaxed);
+            g_state->face.spin_trigger_seq.fetch_add(1u, std::memory_order_release);
+            ESP_LOGI(kTag, "[SC:ACT_AVATAR] 360-deg Banzai spin gag! dir=%d",
+                     static_cast<int>(dir));
+        }
     };
 
     auto emit_drum_hand = [&](std::int8_t side, float vel) {
@@ -978,12 +994,58 @@ void beat_dance_task(void*)
     }
 }
 
+void load_face_prefs_nvs()
+{
+    std::uint8_t style = 0;
+    bool hands = true;
+    nvs_handle_t h = 0;
+    if (nvs_open(kNvsNamespace, NVS_READONLY, &h) == ESP_OK) {
+        std::uint8_t v = 0;
+        if (nvs_get_u8(h, kNvsKeyFaceStyle, &v) == ESP_OK &&
+            v < static_cast<std::uint8_t>(avatar::FaceStyle::Count)) {
+            style = v;
+        }
+        std::uint8_t he = 1;
+        if (nvs_get_u8(h, kNvsKeyHandsEn, &he) == ESP_OK) {
+            hands = (he != 0);
+        }
+        nvs_close(h);
+    }
+    if (g_state) {
+        g_state->face.face_style.store(style, std::memory_order_relaxed);
+        g_state->face.hands_enabled.store(hands, std::memory_order_relaxed);
+    }
+    ESP_LOGI(kTag, "[SC:FACE] loaded NVS face_style=%u (%s) hands_enabled=%u",
+             static_cast<unsigned>(style),
+             avatar::face_style_label(static_cast<avatar::FaceStyle>(style)),
+             hands ? 1u : 0u);
+}
+
+void save_face_pref_u8_nvs(const char* key, std::uint8_t val)
+{
+    nvs_handle_t h = 0;
+    esp_err_t err = nvs_open(kNvsNamespace, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "[SC:FACE] nvs_open failed: %s", esp_err_to_name(err));
+        return;
+    }
+    err = nvs_set_u8(h, key, val);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "[SC:FACE] nvs_set(%s) failed: %s", key, esp_err_to_name(err));
+    }
+}
+
 }  // namespace
 
 void start(SharedState& state, const ServoLimits& limits)
 {
     g_state = &state;
     g_limits = limits;
+    load_face_prefs_nvs();
     if (!g_rx_queue) {
         g_rx_queue = xQueueCreate(32, sizeof(RxEvent));
     }
@@ -1050,6 +1112,41 @@ void set_gater_override(bool active, std::uint8_t intensity)
 {
     g_gater_intensity.store(intensity, std::memory_order_relaxed);
     g_gater_override.store(active, std::memory_order_relaxed);
+}
+
+std::uint8_t step_face_style(int delta)
+{
+    constexpr int kCount = static_cast<int>(avatar::FaceStyle::Count);
+    const int cur = g_state
+        ? static_cast<int>(g_state->face.face_style.load(std::memory_order_relaxed))
+        : 0;
+    int next = (cur + delta) % kCount;
+    if (next < 0) next += kCount;
+    const auto next_u8 = static_cast<std::uint8_t>(next);
+    const auto style = static_cast<avatar::FaceStyle>(next_u8);
+    if (g_state) {
+        g_state->face.face_style.store(next_u8, std::memory_order_relaxed);
+        g_state->set_hud_toast(avatar::face_style_label(style), /*hold_ms=*/1500);
+    }
+    save_face_pref_u8_nvs(kNvsKeyFaceStyle, next_u8);
+    ESP_LOGI(kTag, "[SC:FACE] face_style switched -> %u (%s)",
+             static_cast<unsigned>(next_u8), avatar::face_style_label(style));
+    return next_u8;
+}
+
+bool toggle_hands_enabled()
+{
+    const bool cur = g_state
+        ? g_state->face.hands_enabled.load(std::memory_order_relaxed)
+        : true;
+    const bool next = !cur;
+    if (g_state) {
+        g_state->face.hands_enabled.store(next, std::memory_order_relaxed);
+        g_state->set_hud_toast(next ? "HANDS: ON" : "HANDS: OFF", /*hold_ms=*/1500);
+    }
+    save_face_pref_u8_nvs(kNvsKeyHandsEn, next ? 1u : 0u);
+    ESP_LOGI(kTag, "[SC:FACE] hands_enabled toggled -> %s", next ? "ON" : "OFF");
+    return next;
 }
 
 }  // namespace stackchan::app::beat_dance

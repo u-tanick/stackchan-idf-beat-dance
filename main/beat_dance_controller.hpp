@@ -38,4 +38,9 @@ const char* led_mode_label(LedReactionMode mode);
 // Phase 2 hook: Gater strobe override (takes priority over base LED mode while active).
 void set_gater_override(bool active, std::uint8_t intensity);
 
+// Step 7: Face style (9 variants, horizontal swipe) & cartoon hands toggle (vertical swipe).
+// Both persist to NVS ("beat_dance") and MUST be called from an internal-RAM task (demo_loop).
+std::uint8_t step_face_style(int delta);
+bool toggle_hands_enabled();
+
 }  // namespace stackchan::app::beat_dance

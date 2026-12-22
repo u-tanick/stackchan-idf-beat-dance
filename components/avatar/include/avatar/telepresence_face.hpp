@@ -26,9 +26,40 @@ enum class HandMode : std::uint8_t {
     Banzai     = 3,
 };
 
+enum class FaceStyle : std::uint8_t {
+    Classic    = 0,
+    Sunglasses = 1,
+    BBoyCap    = 2,
+    Glasses    = 3,
+    Ribbon     = 4,
+    Headphones = 5,
+    Ham        = 6,
+    Crown      = 7,
+    Headband   = 8,
+    Count      = 9,
+};
+
+inline const char* face_style_label(FaceStyle style) noexcept
+{
+    switch (style) {
+    case FaceStyle::Classic:    return "1/9 CLASSIC";
+    case FaceStyle::Sunglasses: return "2/9 SUNGLASSES";
+    case FaceStyle::BBoyCap:    return "3/9 B-BOY CAP";
+    case FaceStyle::Glasses:    return "4/9 GLASSES";
+    case FaceStyle::Ribbon:     return "5/9 RIBBON";
+    case FaceStyle::Headphones: return "6/9 HEADPHONES";
+    case FaceStyle::Ham:        return "7/9 CUTE HAM";
+    case FaceStyle::Crown:      return "8/9 MINI CROWN";
+    case FaceStyle::Headband:   return "9/9 90s PARTY";
+    default:                    return "1/9 CLASSIC";
+    }
+}
+
 struct TelepresenceFrameInput {
     std::uint32_t now_ms = 0;
     Expression expression = Expression::Neutral;
+    FaceStyle face_style = FaceStyle::Classic;
+    bool hands_enabled = true;
     float mouth_open = 0.0f;
     float gaze_h = 0.0f;
     float gaze_v = 0.0f;
@@ -53,6 +84,8 @@ public:
     bool is_balloon_done() const noexcept { return balloon_done_; }
     bool is_balloon_visible() const noexcept { return !balloon_text_.empty() && !balloon_done_; }
 
+    void set_hud_toast(std::string_view text, std::uint32_t hold_ms, std::uint32_t now_ms);
+
     void render(M5Canvas& canvas, const TelepresenceFrameInput& in);
 
 private:
@@ -72,9 +105,15 @@ private:
     std::uint32_t next_rand() noexcept;
     void spawn_particles(std::uint32_t now_ms, std::uint8_t level);
     void update_and_draw_particles(M5Canvas& canvas, std::uint32_t now_ms, float dt_s);
+    void draw_face_accessory_back(M5Canvas& canvas, FaceStyle style, float breath, float energy,
+                                  std::uint16_t fg, std::uint16_t bg);
+    void draw_face_accessory_front(M5Canvas& canvas, FaceStyle style, Expression expr,
+                                   int lx, int rx, int ey, int mx, int my,
+                                   std::uint16_t fg, std::uint16_t bg);
     void draw_cartoon_hand(M5Canvas& canvas, float cx, float cy, float angle_rad,
                            float scale, int dir_sign, std::uint16_t fg, std::uint16_t bg);
     void draw_manga_bubble(M5Canvas& canvas, std::uint32_t now_ms);
+    void draw_hud_toast(M5Canvas& canvas, std::uint32_t now_ms);
 
     float smooth_mouth_ = 0.0f;
     float smooth_gaze_x_ = 0.0f;
@@ -109,6 +148,12 @@ private:
     std::uint32_t balloon_start_ms_ = 0;
     std::uint32_t balloon_hold_ms_ = 0;
     bool balloon_done_ = true;
+
+    // Bottom-centered brief ASCII HUD toast (face style / hands toggle)
+    std::string hud_toast_text_;
+    std::uint32_t hud_toast_start_ms_ = 0;
+    std::uint32_t hud_toast_hold_ms_ = 0;
+    bool hud_toast_done_ = true;
 
     // Zero-heap particle pool
     std::array<Particle, 12> particles_{};

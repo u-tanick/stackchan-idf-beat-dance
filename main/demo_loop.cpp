@@ -307,30 +307,69 @@ constexpr const char* kTag = "stackchan";
         app::screens::poll_inputs();
         {
             const auto td = M5.Touch.getDetail();
-            // Horizontal flick → next/prev tab. M5Unified emits this on the
-            // release frame after a touch that travelled past the flick
-            // threshold. We treat it independently of the press path so a
-            // press that ends in a flick doesn't also fire the tap action.
-            if (td.wasFlicked()) {
+            static bool beat_touch_active = false;
+            static int beat_touch_x0 = 0;
+            static int beat_touch_y0 = 0;
+            static int beat_touch_x1 = 0;
+            static int beat_touch_y1 = 0;
+
+            const bool overlay_up = app::screens::overlay_active();
+            if (overlay_up) {
+                beat_touch_active = false;
+            }
+
+            // Horizontal flick → next/prev tab for settings overlay screens.
+            // In Beat Dance mode with no overlay active, we handle horizontal/vertical
+            // swipes and taps ourselves on touch release below.
+            if (td.wasFlicked() && (!external_servo_control || overlay_up)) {
                 app::screens::handle_flick(td.distanceX(), td.distanceY());
             }
+
             if (td.wasPressed()) {
                 // Priority dispatch through the screen stack (AP screen
                 // swallows everything while up; device_ui owns its hot
                 // corners even when closed).
                 const bool consumed = app::screens::handle_tap(td.x, td.y);
-                // A tap no screen consumed, while the assistant is
-                // mid-reply, is a barge-in request: voice input is paused
-                // for the whole turn, so the screen tap is how the user
-                // interrupts. The conversation task consumes this during
-                // playback.
-                if (!consumed && external_servo_control) {
-                    app::beat_dance::cycle_led_mode();
+                if (!consumed && external_servo_control && !app::screens::overlay_active()) {
+                    // Defer Beat Dance tap/swipe classification until release so a
+                    // horizontal/vertical swipe never accidentally switches LED mode.
+                    beat_touch_active = true;
+                    beat_touch_x0 = td.x;
+                    beat_touch_y0 = td.y;
+                    beat_touch_x1 = td.x;
+                    beat_touch_y1 = td.y;
                 } else if (!consumed &&
                     g_state->barge_in_enabled.load(std::memory_order_relaxed) &&
                     g_state->conv.active.load(std::memory_order_relaxed) &&
                     !g_state->conv.idle.load(std::memory_order_relaxed)) {
                     g_state->barge_in_request.store(true, std::memory_order_relaxed);
+                }
+            }
+
+            if (beat_touch_active && td.isPressed()) {
+                beat_touch_x1 = td.x;
+                beat_touch_y1 = td.y;
+            }
+
+            if (beat_touch_active && td.wasReleased()) {
+                beat_touch_x1 = td.x;
+                beat_touch_y1 = td.y;
+                beat_touch_active = false;
+                if (!app::screens::overlay_active()) {
+                    const int dx = beat_touch_x1 - beat_touch_x0;
+                    const int dy = beat_touch_y1 - beat_touch_y0;
+                    const int adx = std::abs(dx);
+                    const int ady = std::abs(dy);
+                    if (adx >= 42 && adx * 100 > ady * 135) {
+                        // Horizontal swipe: left (dx < 0) = next face, right (dx > 0) = prev face
+                        app::beat_dance::step_face_style(dx < 0 ? +1 : -1);
+                    } else if (ady >= 42 && ady * 100 > adx * 135) {
+                        // Vertical swipe: toggle cartoon hands ON/OFF (default ON, NVS persisted)
+                        app::beat_dance::toggle_hands_enabled();
+                    } else if (adx < 30 && ady < 30) {
+                        // Tap: cycle LED reaction mode
+                        app::beat_dance::cycle_led_mode();
+                    }
                 }
             }
 

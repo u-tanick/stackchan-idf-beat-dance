@@ -63,6 +63,79 @@ void draw_capsule(M5Canvas& canvas, float x0, float y0, float x1, float y1,
     canvas.fillTriangle(bx, by, cx, cy, dxp, dyp, col);
 }
 
+struct Pt {
+    float x;
+    float y;
+};
+
+Pt rot_pt(float cx, float cy, float deg, float lx, float ly)
+{
+    const float rad = deg * (kPi / 180.0f);
+    const float c = std::cos(rad);
+    const float s = std::sin(rad);
+    return {cx + lx * c - ly * s, cy + lx * s + ly * c};
+}
+
+void draw_quad_bezier(M5Canvas& canvas, float x0, float y0, float cx, float cy,
+                      float x1, float y1, float r, std::uint16_t col, int steps)
+{
+    float px = x0;
+    float py = y0;
+    for (int i = 1; i <= steps; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(steps);
+        const float u = 1.0f - t;
+        const float nx = u * u * x0 + 2.0f * u * t * cx + t * t * x1;
+        const float ny = u * u * y0 + 2.0f * u * t * cy + t * t * y1;
+        draw_capsule(canvas, px, py, nx, ny, r, col);
+        px = nx;
+        py = ny;
+    }
+}
+
+void draw_cubic_bezier(M5Canvas& canvas, float x0, float y0, float c1x, float c1y,
+                       float c2x, float c2y, float x1, float y1,
+                       float r, std::uint16_t col, int steps)
+{
+    float px = x0;
+    float py = y0;
+    for (int i = 1; i <= steps; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(steps);
+        const float u = 1.0f - t;
+        const float u2 = u * u;
+        const float t2 = t * t;
+        const float nx = u2 * u * x0 + 3.0f * u2 * t * c1x + 3.0f * u * t2 * c2x + t2 * t * x1;
+        const float ny = u2 * u * y0 + 3.0f * u2 * t * c1y + 3.0f * u * t2 * c2y + t2 * t * y1;
+        draw_capsule(canvas, px, py, nx, ny, r, col);
+        px = nx;
+        py = ny;
+    }
+}
+
+void draw_convex_poly(M5Canvas& canvas, const Pt* pts, int n, std::uint16_t col)
+{
+    if (n < 3) return;
+    const int x0 = static_cast<int>(std::lround(pts[0].x));
+    const int y0 = static_cast<int>(std::lround(pts[0].y));
+    for (int i = 1; i + 1 < n; ++i) {
+        canvas.fillTriangle(
+            x0, y0,
+            static_cast<int>(std::lround(pts[i].x)),
+            static_cast<int>(std::lround(pts[i].y)),
+            static_cast<int>(std::lround(pts[i + 1].x)),
+            static_cast<int>(std::lround(pts[i + 1].y)),
+            col);
+    }
+}
+
+void draw_poly_outline(M5Canvas& canvas, const Pt* pts, int n, float r, std::uint16_t col)
+{
+    if (n < 2) return;
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        draw_capsule(canvas, pts[i].x, pts[i].y, pts[j].x, pts[j].y, r, col);
+    }
+}
+
 }  // namespace
 
 std::uint32_t TelepresenceFace::next_rand() noexcept
@@ -89,6 +162,382 @@ void TelepresenceFace::clear_balloon() noexcept
     balloon_text_.clear();
     balloon_hold_ms_ = 0;
     balloon_done_ = true;
+}
+
+void TelepresenceFace::set_hud_toast(std::string_view text, std::uint32_t hold_ms,
+                                     std::uint32_t now_ms)
+{
+    hud_toast_text_.assign(text.data(), text.size());
+    hud_toast_start_ms_ = now_ms;
+    hud_toast_hold_ms_ = (hold_ms == 0) ? 1500u : hold_ms;
+    hud_toast_done_ = hud_toast_text_.empty();
+}
+
+void TelepresenceFace::draw_hud_toast(M5Canvas& canvas, std::uint32_t now_ms)
+{
+    if (hud_toast_text_.empty() || hud_toast_done_) return;
+
+    const std::uint32_t elapsed = now_ms - hud_toast_start_ms_;
+    if (elapsed >= hud_toast_hold_ms_) {
+        hud_toast_done_ = true;
+        return;
+    }
+
+    // Subtle slide-up on entry and slide-down on exit
+    int y_off = 0;
+    constexpr std::uint32_t kInMs = 100u;
+    constexpr std::uint32_t kOutMs = 150u;
+    if (elapsed < kInMs) {
+        const float t = static_cast<float>(elapsed) / static_cast<float>(kInMs);
+        y_off = static_cast<int>(std::lround((1.0f - t) * (1.0f - t) * 14.0f));
+    } else if (hud_toast_hold_ms_ > kOutMs && elapsed > hud_toast_hold_ms_ - kOutMs) {
+        const float rem = static_cast<float>(hud_toast_hold_ms_ - elapsed) /
+                          static_cast<float>(kOutMs);
+        y_off = static_cast<int>(std::lround((1.0f - rem) * 14.0f));
+    }
+
+    canvas.setFont(&fonts::lgfxJapanGothic_16);
+    canvas.setTextSize(1);
+    const int tw = canvas.textWidth(hud_toast_text_.c_str());
+    const int bw = std::clamp(tw + 22, 86, 224);
+    const int bh = 24;
+    const int bx = 160 - bw / 2;
+    const int by = 211 + y_off;
+    const int rad = 12;
+
+    const std::uint16_t pill_bg = canvas.color565(18, 24, 36);
+    const std::uint16_t pill_rim = canvas.color565(34, 211, 238);
+    const std::uint16_t white = canvas.color565(255, 255, 255);
+
+    canvas.fillRoundRect(bx, by, bw, bh, rad, pill_bg);
+    canvas.drawRoundRect(bx, by, bw, bh, rad, pill_rim);
+    canvas.setTextColor(white, pill_bg);
+    canvas.setTextDatum(lgfx::textdatum_t::middle_center);
+    canvas.setClipRect(bx + 4, by + 1, bw - 8, bh - 2);
+    canvas.drawString(hud_toast_text_.c_str(), bx + bw / 2, by + bh / 2);
+    canvas.clearClipRect();
+}
+
+void TelepresenceFace::draw_face_accessory_back(M5Canvas& canvas, FaceStyle style,
+                                                float breath, float energy,
+                                                std::uint16_t fg, std::uint16_t bg)
+{
+    const float bob = breath * 0.45f;
+    switch (style) {
+    case FaceStyle::BBoyCap: {
+        // Sideways tilted (-8 deg) red + white stripe + yellow button/accent flat-brim street cap
+        const float cx = 160.0f;
+        const float cy = 41.0f + bob;
+        const float deg = -8.0f;
+        const std::uint16_t red_dome = canvas.color565(239, 68, 68);
+        const std::uint16_t red_brim = canvas.color565(220, 38, 38);
+        const std::uint16_t yellow = canvas.color565(253, 224, 71);
+
+        // Dome (sampled arch polygon + white outline)
+        constexpr int kArchN = 12;
+        Pt dome[kArchN + 1];
+        for (int i = 0; i <= kArchN; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kArchN);
+            const float u = 1.0f - t;
+            const float lx = u * u * u * (-72.0f) + 3.0f * u * u * t * (-70.0f) +
+                             3.0f * u * t * t * (70.0f) + t * t * t * (72.0f);
+            const float ly = u * u * u * (19.0f) + 3.0f * u * u * t * (-24.0f) +
+                             3.0f * u * t * t * (-24.0f) + t * t * t * (19.0f);
+            dome[i] = rot_pt(cx, cy, deg, lx, ly);
+        }
+        draw_convex_poly(canvas, dome, kArchN + 1, red_dome);
+        draw_poly_outline(canvas, dome, kArchN + 1, 1.8f, fg);
+
+        // White front center stripe
+        constexpr int kStripeN = 8;
+        Pt stripe[kStripeN + 1];
+        for (int i = 0; i <= kStripeN; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kStripeN);
+            const float u = 1.0f - t;
+            const float lx = u * u * u * (-23.0f) + 3.0f * u * u * t * (-21.0f) +
+                             3.0f * u * t * t * (21.0f) + t * t * t * (23.0f);
+            const float ly = u * u * u * (18.0f) + 3.0f * u * u * t * (-13.0f) +
+                             3.0f * u * t * t * (-13.0f) + t * t * t * (18.0f);
+            stripe[i] = rot_pt(cx, cy, deg, lx, ly);
+        }
+        draw_convex_poly(canvas, stripe, kStripeN + 1, fg);
+
+        // Yellow top button
+        const Pt btn = rot_pt(cx, cy, deg, 0.0f, -15.5f);
+        canvas.fillCircle(static_cast<int>(std::lround(btn.x)),
+                          static_cast<int>(std::lround(btn.y)), 6, yellow);
+
+        // Flat brim jutting sideways
+        const Pt brim[6] = {
+            rot_pt(cx, cy, deg, -78.0f, 17.0f),
+            rot_pt(cx, cy, deg, 105.0f, 13.0f),
+            rot_pt(cx, cy, deg, 108.0f, 21.0f),
+            rot_pt(cx, cy, deg, 99.0f, 30.0f),
+            rot_pt(cx, cy, deg, 80.0f, 30.0f),
+            rot_pt(cx, cy, deg, -74.0f, 27.0f),
+        };
+        draw_convex_poly(canvas, brim, 6, red_brim);
+        draw_poly_outline(canvas, brim, 6, 1.8f, fg);
+
+        // Yellow accent stripe across brim
+        const Pt b0 = rot_pt(cx, cy, deg, -66.0f, 21.0f);
+        const Pt b1 = rot_pt(cx, cy, deg, 92.0f, 20.0f);
+        draw_capsule(canvas, b0.x, b0.y, b1.x, b1.y, 1.4f, yellow);
+        break;
+    }
+    case FaceStyle::Ribbon: {
+        // Cute bright pink bow ribbon perched upper-left (-14 deg) so it sits cleanly below
+        // the battery gauge and never collides with upper-right Happy heart / !! / speech bubble
+        const float cx = 88.0f;
+        const float cy = 48.0f + bob;
+        const float deg = -14.0f;
+        const std::uint16_t pink_wing = canvas.color565(244, 114, 182);
+        const std::uint16_t pink_tail = canvas.color565(236, 72, 153);
+        const std::uint16_t pink_knot = canvas.color565(251, 207, 232);
+
+        // Trailing tails behind bow
+        const Pt ltail[4] = {
+            rot_pt(cx, cy, deg, -7.0f, 5.0f),
+            rot_pt(cx, cy, deg, -22.0f, 31.0f),
+            rot_pt(cx, cy, deg, -9.0f, 27.0f),
+            rot_pt(cx, cy, deg, -2.0f, 9.0f),
+        };
+        const Pt rtail[4] = {
+            rot_pt(cx, cy, deg, 7.0f, 5.0f),
+            rot_pt(cx, cy, deg, 22.0f, 31.0f),
+            rot_pt(cx, cy, deg, 9.0f, 27.0f),
+            rot_pt(cx, cy, deg, 2.0f, 9.0f),
+        };
+        draw_convex_poly(canvas, ltail, 4, pink_tail);
+        draw_convex_poly(canvas, rtail, 4, pink_tail);
+
+        // Left & right rounded bow wings with white outline
+        const Pt lwing[5] = {
+            rot_pt(cx, cy, deg, -5.0f, 0.0f),
+            rot_pt(cx, cy, deg, -34.0f, -18.0f),
+            rot_pt(cx, cy, deg, -39.0f, -4.0f),
+            rot_pt(cx, cy, deg, -38.0f, 10.0f),
+            rot_pt(cx, cy, deg, -30.0f, 20.0f),
+        };
+        const Pt rwing[5] = {
+            rot_pt(cx, cy, deg, 5.0f, 0.0f),
+            rot_pt(cx, cy, deg, 34.0f, -18.0f),
+            rot_pt(cx, cy, deg, 39.0f, -4.0f),
+            rot_pt(cx, cy, deg, 38.0f, 10.0f),
+            rot_pt(cx, cy, deg, 30.0f, 20.0f),
+        };
+        draw_convex_poly(canvas, lwing, 5, pink_wing);
+        draw_poly_outline(canvas, lwing, 5, 1.6f, fg);
+        draw_convex_poly(canvas, rwing, 5, pink_wing);
+        draw_poly_outline(canvas, rwing, 5, 1.6f, fg);
+
+        // Center pastel knot with white ring
+        const Pt knot = rot_pt(cx, cy, deg, 0.0f, 2.0f);
+        const int kx = static_cast<int>(std::lround(knot.x));
+        const int ky = static_cast<int>(std::lround(knot.y));
+        canvas.fillCircle(kx, ky, 11, fg);
+        canvas.fillCircle(kx, ky, 8, pink_knot);
+        break;
+    }
+    case FaceStyle::Headphones: {
+        // Chunky DJ Headphones with glowing cyan (left) & magenta (right) LED bars
+        const std::uint16_t band_w = canvas.color565(226, 232, 240);
+        const std::uint16_t cyan = canvas.color565(34, 211, 238);
+        const std::uint16_t magenta = canvas.color565(244, 114, 182);
+        const std::uint16_t cup_dark = canvas.color565(30, 41, 59);
+
+        draw_cubic_bezier(canvas, 24.0f, 126.0f, 24.0f, 22.0f, 296.0f, 22.0f, 296.0f, 126.0f,
+                          5.5f, band_w, 22);
+        draw_cubic_bezier(canvas, 34.0f, 120.0f, 34.0f, 34.0f, 286.0f, 34.0f, 286.0f, 120.0f,
+                          1.8f, cyan, 20);
+
+        const int bar_h = 28 + static_cast<int>(std::lround(12.0f * std::clamp(energy, 0.0f, 1.0f)));
+        const int bar_y = 125 - bar_h / 2;
+
+        // Left earcup (cyan glow)
+        canvas.fillRoundRect(6, 92, 28, 66, 12, cyan);
+        canvas.fillRoundRect(10, 96, 20, 58, 9, cup_dark);
+        canvas.fillRoundRect(16, bar_y, 8, bar_h, 4, cyan);
+
+        // Right earcup (magenta glow)
+        canvas.fillRoundRect(286, 92, 28, 66, 12, magenta);
+        canvas.fillRoundRect(290, 96, 20, 58, 9, cup_dark);
+        canvas.fillRoundRect(296, bar_y, 8, bar_h, 4, magenta);
+        break;
+    }
+    case FaceStyle::Ham: {
+        // Blue Hamham-inspired cute round white-outlined ears with pink inner circles
+        const int ey_ear = static_cast<int>(std::lround(48.0f + bob));
+        const std::uint16_t inner_pink = canvas.color565(249, 168, 212);
+        for (int ex : {66, 254}) {
+            canvas.fillCircle(ex, ey_ear, 24, fg);
+            canvas.fillCircle(ex, ey_ear, 19, bg);
+            canvas.fillCircle(ex, ey_ear, 12, inner_pink);
+        }
+        break;
+    }
+    case FaceStyle::Crown: {
+        // Tilted (+7 deg) golden yellow 3-peak mini crown with colorful jewels
+        const float cx = 160.0f;
+        const float cy = 42.0f + bob;
+        const float deg = 7.0f;
+        const std::uint16_t gold = canvas.color565(250, 204, 21);
+        const std::uint16_t j_left = canvas.color565(253, 224, 71);
+        const std::uint16_t j_mid = canvas.color565(251, 113, 133);
+        const std::uint16_t j_right = canvas.color565(56, 189, 248);
+
+        const Pt bl = rot_pt(cx, cy, deg, -34.0f, 22.0f);
+        const Pt lp = rot_pt(cx, cy, deg, -40.0f, -14.0f);
+        const Pt lv = rot_pt(cx, cy, deg, -14.0f, 4.0f);
+        const Pt cp = rot_pt(cx, cy, deg, 0.0f, -22.0f);
+        const Pt rv = rot_pt(cx, cy, deg, 14.0f, 4.0f);
+        const Pt rp = rot_pt(cx, cy, deg, 40.0f, -14.0f);
+        const Pt br = rot_pt(cx, cy, deg, 34.0f, 22.0f);
+
+        auto tri = [&](Pt a, Pt b, Pt c) {
+            canvas.fillTriangle(
+                static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)),
+                static_cast<int>(std::lround(b.x)), static_cast<int>(std::lround(b.y)),
+                static_cast<int>(std::lround(c.x)), static_cast<int>(std::lround(c.y)),
+                gold);
+        };
+        tri(bl, lp, lv);
+        tri(bl, lv, br);
+        tri(lv, cp, rv);
+        tri(lv, rv, br);
+        tri(rv, rp, br);
+
+        const Pt perim[7] = {bl, lp, lv, cp, rv, rp, br};
+        draw_poly_outline(canvas, perim, 7, 1.8f, fg);
+
+        const Pt jl = rot_pt(cx, cy, deg, -40.0f, -16.0f);
+        const Pt jm = rot_pt(cx, cy, deg, 0.0f, -24.0f);
+        const Pt jr = rot_pt(cx, cy, deg, 40.0f, -16.0f);
+        canvas.fillCircle(static_cast<int>(std::lround(jl.x)), static_cast<int>(std::lround(jl.y)), 5, j_left);
+        canvas.fillCircle(static_cast<int>(std::lround(jm.x)), static_cast<int>(std::lround(jm.y)), 5, j_mid);
+        canvas.fillCircle(static_cast<int>(std::lround(jr.x)), static_cast<int>(std::lround(jr.y)), 5, j_right);
+        break;
+    }
+    case FaceStyle::Headband: {
+        // 90s retro neon-green + magenta + white stripe athletic sweatband across forehead
+        const std::uint16_t lime = canvas.color565(163, 230, 53);
+        const std::uint16_t magenta = canvas.color565(236, 72, 153);
+        const float y0 = 54.0f + bob;
+        const float yc = 38.0f + bob;
+        constexpr int kSteps = 20;
+
+        auto band_y = [&](float t, float dy) -> float {
+            const float u = 1.0f - t;
+            return u * u * (y0 + dy) + 2.0f * u * t * (yc + dy) + t * t * (y0 + dy);
+        };
+        for (int i = 0; i < kSteps; ++i) {
+            const float t0 = static_cast<float>(i) / static_cast<float>(kSteps);
+            const float t1 = static_cast<float>(i + 1) / static_cast<float>(kSteps);
+            const int x0 = static_cast<int>(std::lround(24.0f + 272.0f * t0));
+            const int x1 = static_cast<int>(std::lround(24.0f + 272.0f * t1));
+            const int yt0 = static_cast<int>(std::lround(band_y(t0, 0.0f)));
+            const int yt1 = static_cast<int>(std::lround(band_y(t1, 0.0f)));
+            const int yb0 = static_cast<int>(std::lround(band_y(t0, 20.0f)));
+            const int yb1 = static_cast<int>(std::lround(band_y(t1, 20.0f)));
+            canvas.fillTriangle(x0, yt0, x1, yt1, x0, yb0, lime);
+            canvas.fillTriangle(x1, yt1, x1, yb1, x0, yb0, lime);
+        }
+        draw_quad_bezier(canvas, 24.0f, y0 + 7.5f, 160.0f, yc + 7.5f, 296.0f, y0 + 7.5f,
+                         2.5f, magenta, 18);
+        draw_quad_bezier(canvas, 24.0f, y0 + 14.5f, 160.0f, yc + 14.5f, 296.0f, y0 + 14.5f,
+                         1.3f, fg, 18);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void TelepresenceFace::draw_face_accessory_front(M5Canvas& canvas, FaceStyle style, Expression expr,
+                                                 int lx, int rx, int ey, int mx, int my,
+                                                 std::uint16_t fg, std::uint16_t /*bg*/)
+{
+    switch (style) {
+    case FaceStyle::Sunglasses: {
+        // Neon-cyan rimmed dark DJ sunglasses; lifts -8 px on Surprised!
+        const int sy = ey + ((expr == Expression::Surprised) ? -8 : 0);
+        const std::uint16_t cyan = canvas.color565(34, 211, 238);
+        const std::uint16_t lens_dark = canvas.color565(14, 23, 38);
+        const std::uint16_t sheen_c = canvas.color565(72, 224, 245);
+
+        // Temples & arched bridge
+        draw_capsule(canvas, static_cast<float>(lx - 60), static_cast<float>(sy - 9),
+                     static_cast<float>(lx - 38), static_cast<float>(sy - 7), 2.5f, cyan);
+        draw_capsule(canvas, static_cast<float>(rx + 38), static_cast<float>(sy - 7),
+                     static_cast<float>(rx + 60), static_cast<float>(sy - 9), 2.5f, cyan);
+        draw_quad_bezier(canvas, static_cast<float>(lx + 38), static_cast<float>(sy - 6),
+                         static_cast<float>((lx + rx) / 2), static_cast<float>(sy - 14),
+                         static_cast<float>(rx - 38), static_cast<float>(sy - 6), 2.5f, cyan, 8);
+
+        // Left & right rounded lenses with cyan rim + diagonal specular reflections
+        for (int cx : {lx, rx}) {
+            const int x0 = cx - 40;
+            const int y0 = sy - 20;
+            canvas.fillRoundRect(x0 - 4, y0 - 4, 88, 48, 14, cyan);
+            canvas.fillRoundRect(x0, y0, 80, 40, 10, lens_dark);
+            draw_capsule(canvas, static_cast<float>(cx - 24), static_cast<float>(y0 + 30),
+                         static_cast<float>(cx - 4), static_cast<float>(y0 + 9), 2.0f, fg);
+            draw_capsule(canvas, static_cast<float>(cx - 6), static_cast<float>(y0 + 30),
+                         static_cast<float>(cx + 6), static_cast<float>(y0 + 16), 1.3f, sheen_c);
+        }
+        break;
+    }
+    case FaceStyle::Glasses: {
+        // Crisp white round frames (r~27) + curved bridge + side temples + sky-blue lens shine
+        const std::uint16_t frame = canvas.color565(248, 250, 252);
+        const std::uint16_t shine = canvas.color565(56, 189, 248);
+
+        canvas.fillArc(lx, ey, 29, 24, 0.0f, 360.0f, frame);
+        canvas.fillArc(rx, ey, 29, 24, 0.0f, 360.0f, frame);
+        draw_quad_bezier(canvas, static_cast<float>(lx + 27), static_cast<float>(ey - 2),
+                         static_cast<float>((lx + rx) / 2), static_cast<float>(ey - 12),
+                         static_cast<float>(rx - 27), static_cast<float>(ey - 2), 2.2f, frame, 10);
+        draw_capsule(canvas, static_cast<float>(lx - 50), static_cast<float>(ey - 6),
+                     static_cast<float>(lx - 27), static_cast<float>(ey - 2), 2.2f, frame);
+        draw_capsule(canvas, static_cast<float>(rx + 27), static_cast<float>(ey - 2),
+                     static_cast<float>(rx + 50), static_cast<float>(ey - 6), 2.2f, frame);
+
+        // Sky-blue lens shine streaks
+        draw_capsule(canvas, static_cast<float>(lx - 16), static_cast<float>(ey - 11),
+                     static_cast<float>(lx - 8), static_cast<float>(ey - 19), 1.6f, shine);
+        draw_capsule(canvas, static_cast<float>(rx - 16), static_cast<float>(ey - 11),
+                     static_cast<float>(rx - 8), static_cast<float>(ey - 19), 1.6f, shine);
+        break;
+    }
+    case FaceStyle::Headband: {
+        // Playful amber (#f59e0b) handlebar mustache above mouth
+        const std::uint16_t amber = canvas.color565(245, 158, 11);
+        const float sy = static_cast<float>(my - ((expr == Expression::Surprised) ? 24 : 13));
+        const float sx = static_cast<float>(mx);
+
+        for (int side : {-1, 1}) {
+            const float s = static_cast<float>(side);
+            constexpr int kSteps = 10;
+            float px = sx;
+            float py = sy + 1.0f;
+            for (int i = 1; i <= kSteps; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(kSteps);
+                const float u = 1.0f - t;
+                // Graceful upward arch then outward curl tip
+                const float nx = sx + s * (32.0f * t);
+                const float ny = u * u * (sy + 1.0f) + 2.0f * u * t * (sy - 7.5f) + t * t * (sy + 4.0f);
+                const float r = (t < 0.55f) ? (3.4f + 2.1f * (t / 0.55f))
+                                            : (5.5f - 3.6f * ((t - 0.55f) / 0.45f));
+                draw_capsule(canvas, px, py, nx, ny, std::max(1.5f, r), amber);
+                px = nx;
+                py = ny;
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 void TelepresenceFace::spawn_particles(std::uint32_t now_ms, std::uint8_t level)
@@ -404,17 +853,27 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
 
     const std::uint16_t bg = canvas.color565(0, 0, 0);
     const std::uint16_t fg = canvas.color565(255, 255, 255);
-    const std::uint16_t blush = canvas.color565(255, 110, 140);
+    const std::uint16_t blush = canvas.color565(255, 107, 157);
+    const std::uint16_t soft_blush = canvas.color565(172, 72, 110);
     const std::uint16_t heart_col = canvas.color565(255, 100, 140);
     const std::uint16_t surprise_col = canvas.color565(255, 220, 60);
     const std::uint16_t anger_col = canvas.color565(255, 95, 95);
     const std::uint16_t sad_col = canvas.color565(115, 190, 255);
     const std::uint16_t doubt_col = canvas.color565(130, 215, 255);
+    const std::uint16_t sparkle_gold = canvas.color565(253, 224, 71);
+
+    const FaceStyle style = (static_cast<std::uint8_t>(in.face_style) <
+                             static_cast<std::uint8_t>(FaceStyle::Count))
+                                ? in.face_style
+                                : FaceStyle::Classic;
 
     canvas.fillScreen(bg);
 
-    // 5. Peripheral beat sparkles & music notes (behind hands & bubble)
+    // 5. Peripheral beat sparkles & music notes (behind accessories, hands & bubble)
     update_and_draw_particles(canvas, now_ms, dt_s);
+
+    // 5b. Back-layer face variant accessories (cap, ribbon, headphones, ham ears, crown, headband)
+    draw_face_accessory_back(canvas, style, breath, in.hand_energy, fg, bg);
 
     // 6. Upper-right expression marks — suppressed whenever manga bubble is visible!
     const bool bubble_active = !balloon_text_.empty() && !balloon_done_ &&
@@ -487,14 +946,16 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
         }
     }
 
-    // 7. Eyes, eyebrows & cheeks (telepresence-system proportions)
+    // 7. Eyes, eyebrows & cheeks (320x240 proportions with breathing room for top accessories)
     const int gx = static_cast<int>(std::lround(smooth_gaze_x_ * 12.0f));
     const int gy = static_cast<int>(std::lround(smooth_gaze_y_ * 8.0f + breath));
 
-    const int lx = 90 + gx;
-    const int rx = 230 + gx;
-    const int ey = 90 + gy;
-    const int eye_r = (expr == Expression::Surprised) ? 12 : 9;
+    const int lx = 98 + gx;
+    const int rx = 222 + gx;
+    const int ey = 106 + gy;
+    const int eye_r = (expr == Expression::Surprised)
+                          ? 13
+                          : ((style == FaceStyle::Ham) ? 9 : 10);
 
     auto draw_eye = [&](int cx, int cy, bool is_screen_left) {
         if (expr == Expression::Happy) {
@@ -519,12 +980,18 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
             } else if (expr == Expression::Doubt) {
                 const int lid_h = is_screen_left ? (eye_r - 1) : (eye_r - 3);
                 canvas.fillRect(cx - eye_r - 1, cy - eye_r - 1, (eye_r + 1) * 2, lid_h, bg);
+            } else if (style == FaceStyle::Crown && eye_open > 0.45f) {
+                // Cute kirakira sparkle highlight dots inside round eyes for Mini Crown
+                canvas.fillCircle(cx + 4, cy - 4, 3, bg);
+                canvas.fillCircle(cx - 3, cy + 3, 2, sparkle_gold);
             }
         }
     };
 
-    draw_eye(lx, ey, /*is_screen_left=*/true);
-    draw_eye(rx, ey, /*is_screen_left=*/false);
+    if (style != FaceStyle::Sunglasses) {
+        draw_eye(lx, ey, /*is_screen_left=*/true);
+        draw_eye(rx, ey, /*is_screen_left=*/false);
+    }
 
     auto draw_tilted_brow = [&](int cx, int cy, int w, int h, int dy_right_minus_left) {
         const int hw = w / 2;
@@ -546,19 +1013,20 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
         draw_tilted_brow(rx, ey - 24, 32, 4, +9);
     }
 
-    if (expr == Expression::Happy) {
-        canvas.fillEllipse(lx - 18, ey + 24, 12, 6, blush);
-        canvas.fillEllipse(rx + 18, ey + 24, 12, 6, blush);
+    if (expr == Expression::Happy || style == FaceStyle::Ribbon || style == FaceStyle::Ham) {
+        const std::uint16_t cheek_col = (expr == Expression::Happy) ? blush : soft_blush;
+        canvas.fillEllipse(lx - 26, ey + 28, 14, 7, cheek_col);
+        canvas.fillEllipse(rx + 26, ey + 28, 14, 7, cheek_col);
     }
 
     // 8. Rounded pill / expressive mouth (positioned cleanly above cartoon hands)
     const int mx = 160 + static_cast<int>(std::lround(smooth_gaze_x_ * 6.0f));
-    const int my = 144 + static_cast<int>(std::lround(breath));
+    const int my = 152 + static_cast<int>(std::lround(breath));
 
-    const int min_w = 50;
-    const int max_w = 86;
-    const int min_h = 5;
-    const int max_h = 40;
+    const int min_w = 46;
+    const int max_w = 82;
+    const int min_h = 8;
+    const int max_h = 38;
 
     const int mw = min_w + static_cast<int>(std::lround((max_w - min_w) * (1.0f - smooth_mouth_ * 0.35f)));
     const int mh = min_h + static_cast<int>(std::lround((max_h - min_h) * smooth_mouth_));
@@ -566,7 +1034,15 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
     if (expr == Expression::Surprised) {
         const int surp_rx = 15 + static_cast<int>(std::lround(7.0f * smooth_mouth_));
         const int surp_ry = 21 + static_cast<int>(std::lround(8.0f * smooth_mouth_));
-        canvas.fillEllipse(mx, my + 4, surp_rx, surp_ry, fg);
+        canvas.fillEllipse(mx, my + 6, surp_rx, surp_ry, fg);
+    } else if (style == FaceStyle::Ham && expr == Expression::Neutral && smooth_mouth_ <= 0.12f) {
+        // Blue Hamham-style cute omega (ω) mouth when quiet/neutral; switches smoothly to pill on lip-sync
+        draw_quad_bezier(canvas, static_cast<float>(mx - 16), static_cast<float>(my - 2),
+                         static_cast<float>(mx - 8), static_cast<float>(my + 9),
+                         static_cast<float>(mx), static_cast<float>(my), 2.5f, fg, 8);
+        draw_quad_bezier(canvas, static_cast<float>(mx), static_cast<float>(my),
+                         static_cast<float>(mx + 8), static_cast<float>(my + 9),
+                         static_cast<float>(mx + 16), static_cast<float>(my - 2), 2.5f, fg, 8);
     } else if (expr == Expression::Sad && smooth_mouth_ < 0.22f) {
         canvas.fillEllipse(mx, my + 8, 24, 12, fg);
         canvas.fillEllipse(mx, my + 12, 22, 11, bg);
@@ -583,6 +1059,9 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
         const int radius = std::min(mw, mh) / 2;
         canvas.fillRoundRect(mx - mw / 2, my - mh / 2, mw, mh, radius, fg);
     }
+
+    // 8b. Front-layer face accessories (DJ Sunglasses, Glasses, 90s Mustache)
+    draw_face_accessory_front(canvas, style, expr, lx, rx, ey, mx, my, fg, bg);
 
     // 9. Animated white-outline cartoon hands (Idle / Swing / DrumBounce / Banzai)
     const float bpm = std::clamp(in.beat_bpm, 50.0f, 220.0f);
@@ -689,11 +1168,16 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
     }
 
     // Screen-left hand has dir_sign = -1 (thumb points right/inward), screen-right has +1 (thumb points left/inward)
-    draw_cartoon_hand(canvas, lh_x_, lh_y_, lh_ang_, hand_scale_, -1, fg, bg);
-    draw_cartoon_hand(canvas, rh_x_, rh_y_, rh_ang_, hand_scale_, +1, fg, bg);
+    if (in.hands_enabled) {
+        draw_cartoon_hand(canvas, lh_x_, lh_y_, lh_ang_, hand_scale_, -1, fg, bg);
+        draw_cartoon_hand(canvas, rh_x_, rh_y_, rh_ang_, hand_scale_, +1, fg, bg);
+    }
 
     // 10. Manga-style upper-right pop-up speech bubble (drawn last over everything except HUD)
     draw_manga_bubble(canvas, now_ms);
+
+    // 11. Bottom-centered brief ASCII HUD toast (face style / hands toggle)
+    draw_hud_toast(canvas, now_ms);
 }
 
 }  // namespace stackchan::avatar

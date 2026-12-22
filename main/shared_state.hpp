@@ -109,6 +109,12 @@ public:
         // Incremented on strong beats / Crash / Voice shouts to spawn sparkle/note particles.
         std::atomic<std::uint32_t> sparkle_burst_seq{0};
         std::atomic<std::uint8_t> sparkle_burst_level{1}; // 1=beat, 2=accent, 3=shout/crash
+        // Step 7: 9 Stack-chan face style variants (0..8, persisted to NVS) & hands toggle (default ON)
+        std::atomic<std::uint8_t> face_style{0};
+        std::atomic<bool> hands_enabled{true};
+        // Step 7 follow-up: Rare 360-degree full-face spin gag on Banzai (~28% chance)
+        std::atomic<std::uint32_t> spin_trigger_seq{0};
+        std::atomic<std::int8_t> spin_dir{1}; // +1 = CW, -1 = CCW
     };
     Face face;
 
@@ -453,6 +459,19 @@ public:
         version_out = balloon_version_.load(std::memory_order_relaxed);
     }
 
+    // Bottom-centered brief ASCII HUD toast (e.g. face style / hands toggle),
+    // independent from the upper-right manga speech bubble.
+    struct HudToast {
+        std::string text;
+        std::uint32_t hold_ms = 1500;
+    };
+    void set_hud_toast(std::string_view text, std::uint32_t hold_ms = 1500)
+    {
+        hud_toast_.set(HudToast{std::string{text}, hold_ms});
+    }
+    std::uint32_t hud_toast_version() const noexcept { return hud_toast_.version(); }
+    HudToast snapshot_hud_toast() const { return hud_toast_.snapshot(); }
+
     // --- Versioned slots (VersionedValue facade — see the template above) --
 
     // Live avatar face tuning (eye/eyebrow/mouth geometry + colours), carried
@@ -524,6 +543,7 @@ private:
     VersionedValue<std::string> lt_config_;
     VersionedValue<std::vector<std::uint8_t>> face_bytecode_;
     VersionedValue<AudioMetrics> audio_metrics_;
+    VersionedValue<HudToast> hud_toast_;
 };
 
 } // namespace stackchan::app

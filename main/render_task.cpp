@@ -4,6 +4,7 @@
 #include <config_service/task_stack.hpp>
 #include "render_task.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -145,8 +146,16 @@ void render_task_entry(void* arg)
     int last_expression = -1;
     std::uint32_t last_balloon_version = 0;
     std::uint32_t balloon_applied_version = 0; // version of the balloon the avatar is showing
+    std::uint32_t last_hud_toast_version = 0;
     std::uint32_t last_face_config_version = 0;
     std::uint32_t last_face_bytecode_version = 0;
+    std::uint32_t last_spin_seq = state->face.spin_trigger_seq.load(std::memory_order_relaxed);
+    bool spin_active = false;
+    std::uint32_t spin_start_ms = 0;
+    std::int8_t spin_dir = 1;
+    M5Canvas spin_buf;
+    bool spin_buf_ready = false;
+    constexpr std::uint32_t kSpinDurationMs = 500u;
     std::string balloon_scratch;
     bool balloon_pending = false;
     bool ui_was_active = false;
@@ -161,6 +170,7 @@ void render_task_entry(void* arg)
         // image (bands of corrupt pixels; confirmed on hardware at RGB565's
         // 2 B/px rate). Freeze the face for the ~1.5 s session.
         if (state->i2c_quiesce.load(std::memory_order_acquire)) {
+            spin_active = false;
             ui_was_active = true; // full repaint when the session ends
             vTaskDelay(kPeriodTicks);
             continue;
@@ -173,6 +183,7 @@ void render_task_entry(void* arg)
         // panel directly (M5GFX::qrcode isn't in the Canvas abstraction)
         // and returns false so the stale canvas is never pushed over it.
         if (screens::overlay_active()) {
+            spin_active = false;
             if (screens::draw_overlay(canvas)) {
                 canvas.end_frame();
             }
@@ -252,11 +263,34 @@ void render_task_entry(void* arg)
             }
         }
 
+        const std::uint32_t hud_toast_version = args.state->hud_toast_version();
+        if (hud_toast_version != last_hud_toast_version) {
+            last_hud_toast_version = hud_toast_version;
+            if (use_telepresence_skin) {
+                const auto toast = args.state->snapshot_hud_toast();
+                telepresence_face.set_hud_toast(toast.text, toast.hold_ms, now_ms);
+            }
+        }
+
+        const std::uint32_t spin_seq =
+            args.state->face.spin_trigger_seq.load(std::memory_order_acquire);
+        if (spin_seq != last_spin_seq) {
+            last_spin_seq = spin_seq;
+            if (use_telepresence_skin) {
+                spin_active = true;
+                spin_start_ms = now_ms;
+                spin_dir = (args.state->face.spin_dir.load(std::memory_order_relaxed) < 0) ? -1 : 1;
+            }
+        }
+
         // Render face into the frame buffer; HUD overlays compose on top before end_frame().
         if (use_telepresence_skin) {
             avatar::TelepresenceFrameInput fin{};
             fin.now_ms = now_ms;
             fin.expression = static_cast<avatar::Expression>(expr);
+            fin.face_style = static_cast<avatar::FaceStyle>(
+                args.state->face.face_style.load(std::memory_order_relaxed));
+            fin.hands_enabled = args.state->face.hands_enabled.load(std::memory_order_relaxed);
             fin.mouth_open = args.state->face.mouth_open.load(std::memory_order_relaxed);
             fin.gaze_h = args.state->face.gaze_target_h.load(std::memory_order_relaxed);
             fin.gaze_v = args.state->face.gaze_target_v.load(std::memory_order_relaxed);
@@ -298,7 +332,47 @@ void render_task_entry(void* arg)
             draw_mute_badge(canvas, inset, inset + (gauge_shown ? 22 : 0));
         }
 
-        canvas.end_frame();
+        if (spin_active) {
+            const std::uint32_t elapsed = now_ms - spin_start_ms;
+            if (elapsed >= kSpinDurationMs) {
+                spin_active = false;
+                canvas.end_frame();
+            } else {
+                const float t = static_cast<float>(elapsed) / static_cast<float>(kSpinDurationMs);
+                // Smooth cubic ease-in-out full 360-deg spin + subtle mid-spin zoom-out (1.0 -> 0.80 -> 1.0)
+                const float ease = (t < 0.5f)
+                                       ? (4.0f * t * t * t)
+                                       : (1.0f - std::pow(-2.0f * t + 2.0f, 3.0f) * 0.5f);
+                const float angle_deg = static_cast<float>(spin_dir) * 360.0f * ease;
+                const float zoom = 1.0f - 0.20f * std::sin(t * 3.14159265f);
+
+                M5Canvas* src = canvas.native_canvas();
+                if (src != nullptr) {
+                    if (!spin_buf_ready && has_psram) {
+                        spin_buf.setColorDepth(16);
+                        spin_buf.setPsram(true);
+                        spin_buf_ready = (spin_buf.createSprite(canvas_w, canvas_h) != nullptr);
+                    }
+                    const float cx = static_cast<float>(canvas_w) * 0.5f;
+                    const float cy = static_cast<float>(canvas_h) * 0.5f;
+                    src->setPivot(cx, cy);
+                    if (spin_buf_ready) {
+                        spin_buf.fillScreen(0);
+                        src->pushRotateZoom(&spin_buf, cx, cy, angle_deg, zoom, zoom);
+                        spin_buf.pushSprite(&display, 0, 0);
+                    } else {
+                        display.startWrite();
+                        display.fillScreen(0);
+                        src->pushRotateZoom(&display, cx, cy, angle_deg, zoom, zoom);
+                        display.endWrite();
+                    }
+                } else {
+                    canvas.end_frame();
+                }
+            }
+        } else {
+            canvas.end_frame();
+        }
 
         const bool balloon_done_now = use_telepresence_skin
                                           ? telepresence_face.is_balloon_done()
