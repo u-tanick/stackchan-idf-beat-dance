@@ -35,7 +35,7 @@ enum class FaceStyle : std::uint8_t {
     Headphones = 5,
     Ham        = 6,
     Crown      = 7,
-    Headband   = 8,
+    Mustache   = 8,
     Count      = 9,
 };
 
@@ -50,7 +50,7 @@ inline const char* face_style_label(FaceStyle style) noexcept
     case FaceStyle::Headphones: return "6/9 HEADPHONES";
     case FaceStyle::Ham:        return "7/9 CUTE HAM";
     case FaceStyle::Crown:      return "8/9 MINI CROWN";
-    case FaceStyle::Headband:   return "9/9 90s PARTY";
+    case FaceStyle::Mustache:   return "9/9 MUSTACHE";
     default:                    return "1/9 CLASSIC";
     }
 }
@@ -109,6 +109,7 @@ private:
                                   std::uint16_t fg, std::uint16_t bg);
     void draw_face_accessory_front(M5Canvas& canvas, FaceStyle style, Expression expr,
                                    int lx, int rx, int ey, int mx, int my,
+                                   float mouth_open, float energy,
                                    std::uint16_t fg, std::uint16_t bg);
     void draw_cartoon_hand(M5Canvas& canvas, float cx, float cy, float angle_rad,
                            float scale, int dir_sign, std::uint16_t fg, std::uint16_t bg);

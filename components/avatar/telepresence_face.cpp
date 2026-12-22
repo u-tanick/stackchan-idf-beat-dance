@@ -225,63 +225,63 @@ void TelepresenceFace::draw_face_accessory_back(M5Canvas& canvas, FaceStyle styl
     const float bob = breath * 0.45f;
     switch (style) {
     case FaceStyle::BBoyCap: {
-        // Sideways tilted (-8 deg) red + white stripe + yellow button/accent flat-brim street cap
-        const float cx = 160.0f;
-        const float cy = 41.0f + bob;
-        const float deg = -8.0f;
+        // Off-center left, mirrored & cocked down-left (-16 deg) red flat-brim street cap
+        const float cx = 122.0f;
+        const float cy = 36.0f + bob;
+        const float deg = -16.0f;
         const std::uint16_t red_dome = canvas.color565(239, 68, 68);
         const std::uint16_t red_brim = canvas.color565(220, 38, 38);
         const std::uint16_t yellow = canvas.color565(253, 224, 71);
 
-        // Dome (sampled arch polygon + white outline)
+        // Dome (sampled arch polygon + crisp white outline)
         constexpr int kArchN = 12;
         Pt dome[kArchN + 1];
         for (int i = 0; i <= kArchN; ++i) {
             const float t = static_cast<float>(i) / static_cast<float>(kArchN);
             const float u = 1.0f - t;
-            const float lx = u * u * u * (-72.0f) + 3.0f * u * u * t * (-70.0f) +
-                             3.0f * u * t * t * (70.0f) + t * t * t * (72.0f);
-            const float ly = u * u * u * (19.0f) + 3.0f * u * u * t * (-24.0f) +
-                             3.0f * u * t * t * (-24.0f) + t * t * t * (19.0f);
+            const float lx = u * u * u * (-64.0f) + 3.0f * u * u * t * (-62.0f) +
+                             3.0f * u * t * t * (62.0f) + t * t * t * (64.0f);
+            const float ly = u * u * u * (16.0f) + 3.0f * u * u * t * (-26.0f) +
+                             3.0f * u * t * t * (-26.0f) + t * t * t * (16.0f);
             dome[i] = rot_pt(cx, cy, deg, lx, ly);
         }
         draw_convex_poly(canvas, dome, kArchN + 1, red_dome);
         draw_poly_outline(canvas, dome, kArchN + 1, 1.8f, fg);
 
-        // White front center stripe
+        // White front panel stripe (slightly shifted toward the left brim side)
         constexpr int kStripeN = 8;
         Pt stripe[kStripeN + 1];
         for (int i = 0; i <= kStripeN; ++i) {
             const float t = static_cast<float>(i) / static_cast<float>(kStripeN);
             const float u = 1.0f - t;
-            const float lx = u * u * u * (-23.0f) + 3.0f * u * u * t * (-21.0f) +
-                             3.0f * u * t * t * (21.0f) + t * t * t * (23.0f);
-            const float ly = u * u * u * (18.0f) + 3.0f * u * u * t * (-13.0f) +
-                             3.0f * u * t * t * (-13.0f) + t * t * t * (18.0f);
+            const float lx = u * u * u * (-24.0f) + 3.0f * u * u * t * (-22.0f) +
+                             3.0f * u * t * t * (16.0f) + t * t * t * (18.0f);
+            const float ly = u * u * u * (15.0f) + 3.0f * u * u * t * (-15.0f) +
+                             3.0f * u * t * t * (-15.0f) + t * t * t * (15.0f);
             stripe[i] = rot_pt(cx, cy, deg, lx, ly);
         }
         draw_convex_poly(canvas, stripe, kStripeN + 1, fg);
 
         // Yellow top button
-        const Pt btn = rot_pt(cx, cy, deg, 0.0f, -15.5f);
+        const Pt btn = rot_pt(cx, cy, deg, 0.0f, -17.0f);
         canvas.fillCircle(static_cast<int>(std::lround(btn.x)),
-                          static_cast<int>(std::lround(btn.y)), 6, yellow);
+                          static_cast<int>(std::lround(btn.y)), 5, yellow);
 
-        // Flat brim jutting sideways
+        // Mirrored flat brim jutting to the LEFT and dipping down-left
         const Pt brim[6] = {
-            rot_pt(cx, cy, deg, -78.0f, 17.0f),
-            rot_pt(cx, cy, deg, 105.0f, 13.0f),
-            rot_pt(cx, cy, deg, 108.0f, 21.0f),
-            rot_pt(cx, cy, deg, 99.0f, 30.0f),
-            rot_pt(cx, cy, deg, 80.0f, 30.0f),
+            rot_pt(cx, cy, deg, 68.0f, 14.0f),
+            rot_pt(cx, cy, deg, -98.0f, 11.0f),
+            rot_pt(cx, cy, deg, -102.0f, 18.0f),
+            rot_pt(cx, cy, deg, -93.0f, 27.0f),
             rot_pt(cx, cy, deg, -74.0f, 27.0f),
+            rot_pt(cx, cy, deg, 65.0f, 24.0f),
         };
         draw_convex_poly(canvas, brim, 6, red_brim);
         draw_poly_outline(canvas, brim, 6, 1.8f, fg);
 
         // Yellow accent stripe across brim
-        const Pt b0 = rot_pt(cx, cy, deg, -66.0f, 21.0f);
-        const Pt b1 = rot_pt(cx, cy, deg, 92.0f, 20.0f);
+        const Pt b0 = rot_pt(cx, cy, deg, -88.0f, 19.0f);
+        const Pt b1 = rot_pt(cx, cy, deg, 58.0f, 19.0f);
         draw_capsule(canvas, b0.x, b0.y, b1.x, b1.y, 1.4f, yellow);
         break;
     }
@@ -340,29 +340,35 @@ void TelepresenceFace::draw_face_accessory_back(M5Canvas& canvas, FaceStyle styl
         break;
     }
     case FaceStyle::Headphones: {
-        // Chunky DJ Headphones with glowing cyan (left) & magenta (right) LED bars
+        // High-arch DJ Headphones framing the top edge + chunky plush earpads with glowing LEDs
         const std::uint16_t band_w = canvas.color565(226, 232, 240);
         const std::uint16_t cyan = canvas.color565(34, 211, 238);
         const std::uint16_t magenta = canvas.color565(244, 114, 182);
         const std::uint16_t cup_dark = canvas.color565(30, 41, 59);
+        const std::uint16_t cushion_col = canvas.color565(51, 65, 85);
 
-        draw_cubic_bezier(canvas, 24.0f, 126.0f, 24.0f, 22.0f, 296.0f, 22.0f, 296.0f, 126.0f,
-                          5.5f, band_w, 22);
-        draw_cubic_bezier(canvas, 34.0f, 120.0f, 34.0f, 34.0f, 286.0f, 34.0f, 286.0f, 120.0f,
-                          1.8f, cyan, 20);
+        // Tall arch reaching apex ~y=9 px near top of 320x240 LCD
+        draw_cubic_bezier(canvas, 20.0f, 104.0f, 20.0f, -23.0f, 300.0f, -23.0f, 300.0f, 104.0f,
+                          6.0f, band_w, 26);
+        draw_cubic_bezier(canvas, 28.0f, 102.0f, 28.0f, -14.0f, 292.0f, -14.0f, 292.0f, 102.0f,
+                          2.0f, cyan, 24);
 
-        const int bar_h = 28 + static_cast<int>(std::lround(12.0f * std::clamp(energy, 0.0f, 1.0f)));
-        const int bar_y = 125 - bar_h / 2;
+        const int bar_h = 38 + static_cast<int>(std::lround(18.0f * std::clamp(energy, 0.0f, 1.0f)));
+        const int bar_y = 124 - bar_h / 2;
 
-        // Left earcup (cyan glow)
-        canvas.fillRoundRect(6, 92, 28, 66, 12, cyan);
-        canvas.fillRoundRect(10, 96, 20, 58, 9, cup_dark);
-        canvas.fillRoundRect(16, bar_y, 8, bar_h, 4, cyan);
+        // Left chunky earpad (34x84 shell + plush inner cushion + cyan LED bar)
+        canvas.fillRoundRect(26, 86, 14, 76, 7, cushion_col);
+        canvas.fillRoundRect(2, 82, 34, 84, 15, cyan);
+        canvas.fillRoundRect(7, 87, 24, 74, 11, cup_dark);
+        canvas.fillRoundRect(14, bar_y, 10, bar_h, 5, cyan);
+        canvas.fillRoundRect(17, bar_y + 4, 4, bar_h - 8, 2, fg);
 
-        // Right earcup (magenta glow)
-        canvas.fillRoundRect(286, 92, 28, 66, 12, magenta);
-        canvas.fillRoundRect(290, 96, 20, 58, 9, cup_dark);
-        canvas.fillRoundRect(296, bar_y, 8, bar_h, 4, magenta);
+        // Right chunky earpad (34x84 shell + plush inner cushion + magenta LED bar)
+        canvas.fillRoundRect(280, 86, 14, 76, 7, cushion_col);
+        canvas.fillRoundRect(284, 82, 34, 84, 15, magenta);
+        canvas.fillRoundRect(289, 87, 24, 74, 11, cup_dark);
+        canvas.fillRoundRect(296, bar_y, 10, bar_h, 5, magenta);
+        canvas.fillRoundRect(299, bar_y + 4, 4, bar_h - 8, 2, fg);
         break;
     }
     case FaceStyle::Ham: {
@@ -377,10 +383,10 @@ void TelepresenceFace::draw_face_accessory_back(M5Canvas& canvas, FaceStyle styl
         break;
     }
     case FaceStyle::Crown: {
-        // Tilted (+7 deg) golden yellow 3-peak mini crown with colorful jewels
-        const float cx = 160.0f;
-        const float cy = 42.0f + bob;
-        const float deg = 7.0f;
+        // Jauntily perched upper-right (+13 deg) golden yellow 3-peak mini crown with colorful jewels
+        const float cx = 218.0f;
+        const float cy = 30.0f + bob * 0.45f;
+        const float deg = 13.0f;
         const std::uint16_t gold = canvas.color565(250, 204, 21);
         const std::uint16_t j_left = canvas.color565(253, 224, 71);
         const std::uint16_t j_mid = canvas.color565(251, 113, 133);
@@ -418,36 +424,9 @@ void TelepresenceFace::draw_face_accessory_back(M5Canvas& canvas, FaceStyle styl
         canvas.fillCircle(static_cast<int>(std::lround(jr.x)), static_cast<int>(std::lround(jr.y)), 5, j_right);
         break;
     }
-    case FaceStyle::Headband: {
-        // 90s retro neon-green + magenta + white stripe athletic sweatband across forehead
-        const std::uint16_t lime = canvas.color565(163, 230, 53);
-        const std::uint16_t magenta = canvas.color565(236, 72, 153);
-        const float y0 = 54.0f + bob;
-        const float yc = 38.0f + bob;
-        constexpr int kSteps = 20;
-
-        auto band_y = [&](float t, float dy) -> float {
-            const float u = 1.0f - t;
-            return u * u * (y0 + dy) + 2.0f * u * t * (yc + dy) + t * t * (y0 + dy);
-        };
-        for (int i = 0; i < kSteps; ++i) {
-            const float t0 = static_cast<float>(i) / static_cast<float>(kSteps);
-            const float t1 = static_cast<float>(i + 1) / static_cast<float>(kSteps);
-            const int x0 = static_cast<int>(std::lround(24.0f + 272.0f * t0));
-            const int x1 = static_cast<int>(std::lround(24.0f + 272.0f * t1));
-            const int yt0 = static_cast<int>(std::lround(band_y(t0, 0.0f)));
-            const int yt1 = static_cast<int>(std::lround(band_y(t1, 0.0f)));
-            const int yb0 = static_cast<int>(std::lround(band_y(t0, 20.0f)));
-            const int yb1 = static_cast<int>(std::lround(band_y(t1, 20.0f)));
-            canvas.fillTriangle(x0, yt0, x1, yt1, x0, yb0, lime);
-            canvas.fillTriangle(x1, yt1, x1, yb1, x0, yb0, lime);
-        }
-        draw_quad_bezier(canvas, 24.0f, y0 + 7.5f, 160.0f, yc + 7.5f, 296.0f, y0 + 7.5f,
-                         2.5f, magenta, 18);
-        draw_quad_bezier(canvas, 24.0f, y0 + 14.5f, 160.0f, yc + 14.5f, 296.0f, y0 + 14.5f,
-                         1.3f, fg, 18);
+    case FaceStyle::Mustache:
+        // Forehead stays pure black; big gentleman handlebar mustache renders in front layer
         break;
-    }
     default:
         break;
     }
@@ -455,6 +434,7 @@ void TelepresenceFace::draw_face_accessory_back(M5Canvas& canvas, FaceStyle styl
 
 void TelepresenceFace::draw_face_accessory_front(M5Canvas& canvas, FaceStyle style, Expression expr,
                                                  int lx, int rx, int ey, int mx, int my,
+                                                 float mouth_open, float energy,
                                                  std::uint16_t fg, std::uint16_t /*bg*/)
 {
     switch (style) {
@@ -488,50 +468,147 @@ void TelepresenceFace::draw_face_accessory_front(M5Canvas& canvas, FaceStyle sty
         break;
     }
     case FaceStyle::Glasses: {
-        // Crisp white round frames (r~27) + curved bridge + side temples + sky-blue lens shine
+        // Stylish larger Boston-style frames (~72x60 px lenses) with keyhole bridge,
+        // thicker ~5px stroke, outer temple lugs, and subtle sky-blue diagonal lens shine
         const std::uint16_t frame = canvas.color565(248, 250, 252);
         const std::uint16_t shine = canvas.color565(56, 189, 248);
 
-        canvas.fillArc(lx, ey, 29, 24, 0.0f, 360.0f, frame);
-        canvas.fillArc(rx, ey, 29, 24, 0.0f, 360.0f, frame);
-        draw_quad_bezier(canvas, static_cast<float>(lx + 27), static_cast<float>(ey - 2),
-                         static_cast<float>((lx + rx) / 2), static_cast<float>(ey - 12),
-                         static_cast<float>(rx - 27), static_cast<float>(ey - 2), 2.2f, frame, 10);
-        draw_capsule(canvas, static_cast<float>(lx - 50), static_cast<float>(ey - 6),
-                     static_cast<float>(lx - 27), static_cast<float>(ey - 2), 2.2f, frame);
-        draw_capsule(canvas, static_cast<float>(rx + 27), static_cast<float>(ey - 2),
-                     static_cast<float>(rx + 50), static_cast<float>(ey - 6), 2.2f, frame);
+        auto draw_boston_lens = [&](int cx, int cy, float out_sign) {
+            // Classic Boston silhouette: gently flattened/broader upper brow tapering softly
+            // into a full rounded lower rim
+            static constexpr Pt kBase[14] = {
+                {  0.0f, -29.0f},  // top brow center
+                { 20.0f, -28.0f},  // upper-outer brow
+                { 34.0f, -22.0f},  // outer upper corner
+                { 37.0f, -11.0f},  // outer upper side (widest at temple)
+                { 35.0f,   3.0f},  // outer mid side (gently tapering in)
+                { 29.0f,  17.0f},  // outer lower cheek
+                { 17.0f,  27.0f},  // outer lower curve
+                {  0.0f,  31.0f},  // bottom center
+                {-17.0f,  27.0f},  // inner lower curve
+                {-28.0f,  17.0f},  // inner lower cheek
+                {-33.0f,   3.0f},  // inner mid side
+                {-35.0f, -10.0f},  // inner upper side
+                {-31.0f, -21.0f},  // inner upper corner
+                {-18.0f, -28.0f},  // upper-inner brow
+            };
+            Pt pts[14];
+            for (int i = 0; i < 14; ++i) {
+                pts[i] = {static_cast<float>(cx) + kBase[i].x * out_sign,
+                          static_cast<float>(cy) + kBase[i].y};
+            }
+            draw_poly_outline(canvas, pts, 14, 2.6f, frame);
 
-        // Sky-blue lens shine streaks
-        draw_capsule(canvas, static_cast<float>(lx - 16), static_cast<float>(ey - 11),
-                     static_cast<float>(lx - 8), static_cast<float>(ey - 19), 1.6f, shine);
-        draw_capsule(canvas, static_cast<float>(rx - 16), static_cast<float>(ey - 11),
-                     static_cast<float>(rx - 8), static_cast<float>(ey - 19), 1.6f, shine);
+            // Outer endpiece lug + side temple arm
+            const float lug_x0 = static_cast<float>(cx) + 36.0f * out_sign;
+            const float lug_x1 = static_cast<float>(cx) + 42.0f * out_sign;
+            const float tmp_x1 = static_cast<float>(cx) + 58.0f * out_sign;
+            draw_capsule(canvas, lug_x0, static_cast<float>(cy - 15),
+                         lug_x1, static_cast<float>(cy - 16), 3.1f, frame);
+            draw_capsule(canvas, lug_x1, static_cast<float>(cy - 16),
+                         tmp_x1, static_cast<float>(cy - 20), 2.4f, frame);
+
+            // Subtle diagonal sky-blue lens shine streaks in upper-left quadrant (clear of eye)
+            draw_capsule(canvas, static_cast<float>(cx - 24), static_cast<float>(cy - 9),
+                         static_cast<float>(cx - 12), static_cast<float>(cy - 21), 1.5f, shine);
+            draw_capsule(canvas, static_cast<float>(cx - 17), static_cast<float>(cy - 6),
+                         static_cast<float>(cx - 9), static_cast<float>(cy - 14), 1.1f, shine);
+        };
+
+        draw_boston_lens(lx, ey, -1.0f);
+        draw_boston_lens(rx, ey, +1.0f);
+
+        // Classic high-arched Boston keyhole nose bridge
+        const float mid_x = static_cast<float>(lx + rx) * 0.5f;
+        draw_quad_bezier(canvas, static_cast<float>(lx + 33), static_cast<float>(ey - 13),
+                         mid_x, static_cast<float>(ey - 25),
+                         static_cast<float>(rx - 33), static_cast<float>(ey - 13), 2.5f, frame, 12);
+        draw_capsule(canvas, static_cast<float>(lx + 34), static_cast<float>(ey - 9),
+                     static_cast<float>(lx + 39), static_cast<float>(ey - 13), 2.0f, frame);
+        draw_capsule(canvas, static_cast<float>(rx - 34), static_cast<float>(ey - 9),
+                     static_cast<float>(rx - 39), static_cast<float>(ey - 13), 2.0f, frame);
         break;
     }
-    case FaceStyle::Headband: {
-        // Playful amber (#f59e0b) handlebar mustache above mouth
+    case FaceStyle::Mustache: {
+        // Bold, large expressive handlebar/gentleman mustache (~128px span) replacing the mouth
         const std::uint16_t amber = canvas.color565(245, 158, 11);
-        const float sy = static_cast<float>(my - ((expr == Expression::Surprised) ? 24 : 13));
+        const std::uint16_t gold_hi = canvas.color565(253, 224, 71);
+        const bool lively = (mouth_open > 0.12f) || (expr == Expression::Happy) ||
+                            (expr == Expression::Surprised);
+        const float active_amp = std::max(mouth_open, std::clamp(energy, 0.0f, 1.0f));
+        const float lift = -mouth_open * 6.5f - ((expr == Expression::Surprised) ? 6.0f : 0.0f);
+        const float bounce = lively ? (std::fabs(std::sin(swing_phase_ * 2.0f)) *
+                                       (2.5f + 3.5f * active_amp))
+                                    : 0.0f;
+        const float wiggle = lively ? (std::sin(swing_phase_ * 2.0f) *
+                                       (2.0f + 3.5f * active_amp))
+                                    : 0.0f;
+        const float happy_curl = (expr == Expression::Happy) ? -4.0f : 0.0f;
         const float sx = static_cast<float>(mx);
+        const float sy = static_cast<float>(my + 2) + lift - bounce;
 
+        auto draw_mustache_pass = [&](float pad, std::uint16_t col) {
+            for (int side : {-1, 1}) {
+                const float s = static_cast<float>(side);
+                const float tip_dy = s * wiggle + happy_curl;
+
+                // Segment 1: lush plump inner/cheek body (0 -> 53 px)
+                constexpr int kBodySteps = 10;
+                const float p0x = sx,             p0y = sy - 1.0f;
+                const float p1x = sx + s * 16.0f, p1y = sy - 12.0f;
+                const float p2x = sx + s * 38.0f, p2y = sy + 9.0f + tip_dy * 0.45f;
+                const float p3x = sx + s * 53.0f, p3y = sy + 8.0f + tip_dy * 0.75f;
+                float px = p0x;
+                float py = p0y;
+                for (int i = 1; i <= kBodySteps; ++i) {
+                    const float t = static_cast<float>(i) / static_cast<float>(kBodySteps);
+                    const float u = 1.0f - t;
+                    const float u2 = u * u;
+                    const float t2 = t * t;
+                    const float nx = u2 * u * p0x + 3.0f * u2 * t * p1x +
+                                     3.0f * u * t2 * p2x + t2 * t * p3x;
+                    const float ny = u2 * u * p0y + 3.0f * u2 * t * p1y +
+                                     3.0f * u * t2 * p2y + t2 * t * p3y;
+                    const float r = (t < 0.35f) ? (7.0f + 4.5f * (t / 0.35f))
+                                                : (11.5f - 5.3f * ((t - 0.35f) / 0.65f));
+                    draw_capsule(canvas, px, py, nx, ny, std::max(1.5f, r + pad), col);
+                    px = nx;
+                    py = ny;
+                }
+
+                // Segment 2: bold curled handlebar tip (53 -> ~64 px, curling upward & inward)
+                constexpr int kCurlSteps = 8;
+                const float q0x = p3x,            q0y = p3y;
+                const float q1x = sx + s * 65.0f, q1y = sy + 7.0f + tip_dy * 0.85f;
+                const float q2x = sx + s * 68.0f, q2y = sy - 5.0f + tip_dy;
+                const float q3x = sx + s * 59.0f, q3y = sy - 10.0f + tip_dy;
+                px = q0x;
+                py = q0y;
+                for (int i = 1; i <= kCurlSteps; ++i) {
+                    const float t = static_cast<float>(i) / static_cast<float>(kCurlSteps);
+                    const float u = 1.0f - t;
+                    const float u2 = u * u;
+                    const float t2 = t * t;
+                    const float nx = u2 * u * q0x + 3.0f * u2 * t * q1x +
+                                     3.0f * u * t2 * q2x + t2 * t * q3x;
+                    const float ny = u2 * u * q0y + 3.0f * u2 * t * q1y +
+                                     3.0f * u * t2 * q2y + t2 * t * q3y;
+                    const float r = 6.2f - 3.8f * t;
+                    draw_capsule(canvas, px, py, nx, ny, std::max(1.4f, r + pad), col);
+                    px = nx;
+                    py = ny;
+                }
+            }
+        };
+
+        // Crisp white outer silhouette + rich golden-amber fill + warm upper ridge sheen
+        draw_mustache_pass(2.3f, fg);
+        draw_mustache_pass(0.0f, amber);
         for (int side : {-1, 1}) {
             const float s = static_cast<float>(side);
-            constexpr int kSteps = 10;
-            float px = sx;
-            float py = sy + 1.0f;
-            for (int i = 1; i <= kSteps; ++i) {
-                const float t = static_cast<float>(i) / static_cast<float>(kSteps);
-                const float u = 1.0f - t;
-                // Graceful upward arch then outward curl tip
-                const float nx = sx + s * (32.0f * t);
-                const float ny = u * u * (sy + 1.0f) + 2.0f * u * t * (sy - 7.5f) + t * t * (sy + 4.0f);
-                const float r = (t < 0.55f) ? (3.4f + 2.1f * (t / 0.55f))
-                                            : (5.5f - 3.6f * ((t - 0.55f) / 0.45f));
-                draw_capsule(canvas, px, py, nx, ny, std::max(1.5f, r), amber);
-                px = nx;
-                py = ny;
-            }
+            draw_quad_bezier(canvas, sx + s * 9.0f, sy - 5.0f,
+                             sx + s * 20.0f, sy - 7.5f,
+                             sx + s * 32.0f, sy - 2.5f, 1.8f, gold_hi, 6);
         }
         break;
     }
@@ -872,17 +949,19 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
     // 5. Peripheral beat sparkles & music notes (behind accessories, hands & bubble)
     update_and_draw_particles(canvas, now_ms, dt_s);
 
-    // 5b. Back-layer face variant accessories (cap, ribbon, headphones, ham ears, crown, headband)
+    // 5b. Back-layer face variant accessories (cap, ribbon, headphones, ham ears, crown)
     draw_face_accessory_back(canvas, style, breath, in.hand_energy, fg, bg);
 
     // 6. Upper-right expression marks — suppressed whenever manga bubble is visible!
+    // Shift slightly right when Mini Crown is active so it harmonizes cleanly with the perched crown.
+    const int mark_dx = (style == FaceStyle::Crown) ? 10 : 0;
     const bool bubble_active = !balloon_text_.empty() && !balloon_done_ &&
                                (balloon_hold_ms_ == UINT32_MAX ||
                                 (now_ms - balloon_start_ms_) < balloon_hold_ms_);
     const Expression expr = in.expression;
     if (!bubble_active) {
         if (expr == Expression::Happy) {
-            const int hx = 278;
+            const int hx = 278 + mark_dx;
             const int hy = 44;
             const float r = 12.0f + 1.8f * breath_phase;
             const int lobe_r = static_cast<int>(std::lround(r * 0.56f));
@@ -901,7 +980,7 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
             const int top_y = 24 + bob;
             const int bot_y = 48 + bob;
             const int dot_y = bot_y + 9;
-            for (int bx : {269, 287}) {
+            for (int bx : {269 + mark_dx, 287 + mark_dx}) {
                 canvas.fillCircle(bx, top_y + 4, 4, surprise_col);
                 canvas.fillTriangle(bx - 4, top_y + 4, bx + 4, top_y + 4, bx - 2, bot_y,
                                     surprise_col);
@@ -911,7 +990,7 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
                 canvas.fillCircle(bx, dot_y, 4, surprise_col);
             }
         } else if (expr == Expression::Angry) {
-            const int cx = 278;
+            const int cx = 278 + mark_dx;
             const int cy = 46;
             const int rr = static_cast<int>(std::lround(11.0f + 2.5f * breath_phase));
             const int bar = std::max(6, (rr * 2) / 3);
@@ -923,7 +1002,7 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
                 canvas.fillRect(cx - rr, cy - half_bar + 2, rr * 2, bar - 4, bg);
             }
         } else if (expr == Expression::Sad) {
-            const int cx = 274;
+            const int cx = 274 + mark_dx;
             const int top_y = 14;
             const int h = static_cast<int>(std::lround(28.0f + std::fabs(4.0f * breath_phase)));
             canvas.fillRect(cx - 10, top_y, 3, h / 2, sad_col);
@@ -931,7 +1010,7 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
             canvas.fillRect(cx + 10, top_y, 3, h, sad_col);
         } else if (expr == Expression::Doubt) {
             const int bob = static_cast<int>(std::lround(breath_phase * 2.0f));
-            const int qx = 278;
+            const int qx = 278 + mark_dx;
             const int top_cy = 37 + bob;
             canvas.fillArc(qx, top_cy, 11, 6, 185.0f, 50.0f, doubt_col);
             canvas.fillCircle(qx - 8, top_cy - 1, 2, doubt_col);
@@ -1031,7 +1110,20 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
     const int mw = min_w + static_cast<int>(std::lround((max_w - min_w) * (1.0f - smooth_mouth_ * 0.35f)));
     const int mh = min_h + static_cast<int>(std::lround((max_h - min_h) * smooth_mouth_));
 
-    if (expr == Expression::Surprised) {
+    if (style == FaceStyle::Mustache) {
+        // Big handlebar mustache replaces the pill mouth; when speaking wide or Surprised,
+        // subtly peek the open mouth underneath the bouncing mustache!
+        if (expr == Expression::Surprised) {
+            const int surp_rx = 13 + static_cast<int>(std::lround(5.0f * smooth_mouth_));
+            const int surp_ry = 14 + static_cast<int>(std::lround(6.0f * smooth_mouth_));
+            canvas.fillEllipse(mx, my + 12, surp_rx, surp_ry, fg);
+        } else if (smooth_mouth_ > 0.12f) {
+            const int peek_w = 24 + static_cast<int>(std::lround(18.0f * smooth_mouth_));
+            const int peek_h = 8 + static_cast<int>(std::lround(16.0f * smooth_mouth_));
+            const int peek_r = std::min(peek_w, peek_h) / 2;
+            canvas.fillRoundRect(mx - peek_w / 2, my + 10 - peek_h / 2, peek_w, peek_h, peek_r, fg);
+        }
+    } else if (expr == Expression::Surprised) {
         const int surp_rx = 15 + static_cast<int>(std::lround(7.0f * smooth_mouth_));
         const int surp_ry = 21 + static_cast<int>(std::lround(8.0f * smooth_mouth_));
         canvas.fillEllipse(mx, my + 6, surp_rx, surp_ry, fg);
@@ -1060,14 +1152,17 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
         canvas.fillRoundRect(mx - mw / 2, my - mh / 2, mw, mh, radius, fg);
     }
 
-    // 8b. Front-layer face accessories (DJ Sunglasses, Glasses, 90s Mustache)
-    draw_face_accessory_front(canvas, style, expr, lx, rx, ey, mx, my, fg, bg);
-
-    // 9. Animated white-outline cartoon hands (Idle / Swing / DrumBounce / Banzai)
+    // Advance beat phase before front accessories so Mustache bounce stays frame-accurate
     const float bpm = std::clamp(in.beat_bpm, 50.0f, 220.0f);
     const float energy = std::clamp(in.hand_energy, 0.0f, 1.0f);
     swing_phase_ += dt_s * (bpm / 60.0f) * kPi; // 1 half-cycle per beat
     if (swing_phase_ > 2.0f * kPi) swing_phase_ -= 2.0f * kPi;
+
+    // 8b. Front-layer face accessories (DJ Sunglasses, Boston Glasses, Gentleman Mustache)
+    draw_face_accessory_front(canvas, style, expr, lx, rx, ey, mx, my,
+                              smooth_mouth_, energy, fg, bg);
+
+    // 9. Animated white-outline cartoon hands (Idle / Swing / DrumBounce / Banzai)
 
     // Smooth drum pop decay
     lh_drum_pop_ *= std::pow(0.06f, dt_s);
