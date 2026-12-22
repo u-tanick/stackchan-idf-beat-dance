@@ -496,19 +496,19 @@ void beat_dance_task(void*)
                         const float pitch = std::clamp((18.0f + 8.0f * vel) * sp.servo_scale, 16.0f, 30.0f);
                         apply_pitch_only(pitch, 120, now + std::min<std::uint32_t>(half_beat_ms, 185u), 0.0f);
                     } else if (phys_row == 1u) {
-                        // Middle Row (中段): bold tactile Yaw LEFT/RIGHT mirror ONLY (Pitch held at 0)
-                        // with smart same-side bounce so repeat presses always produce a huge swing.
-                        static constexpr float kMidColYaw[4] = {-52.0f, -38.0f, 38.0f, 52.0f};
+                        // Middle Row (中段): clean tactile Yaw LEFT/RIGHT mirror ONLY (Pitch held at 0)
+                        // with smart same-side bounce so repeat presses always produce a crisp swing.
+                        static constexpr float kMidColYaw[4] = {-34.0f, -24.0f, 24.0f, 34.0f};
                         float yaw = kMidColYaw[phys_col] * (0.90f + 0.10f * vel);
                         if (std::fabs(yaw - cmd_yaw) < 18.0f) {
-                            yaw = (cmd_yaw >= 0.0f) ? -46.0f : 46.0f;
+                            yaw = (cmd_yaw >= 0.0f) ? -30.0f : 30.0f;
                         }
                         sway_dir = (yaw >= 0.0f) ? 1 : -1;
-                        apply_yaw_only(yaw, 140);
+                        apply_yaw_only(yaw, 180);
                     } else {
-                        // Bottom Row (下段, non-Banzai): bold alternating +/-42 deg Yaw ONLY (Pitch held at 0)
+                        // Bottom Row (下段, non-Banzai): smooth alternating +/-30 deg Yaw ONLY (Pitch held at 0)
                         sway_dir = -sway_dir;
-                        apply_yaw_only(sway_dir * 42.0f, 140);
+                        apply_yaw_only(sway_dir * 30.0f, 180);
                     }
                 };
 
