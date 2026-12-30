@@ -533,10 +533,10 @@ constexpr const char* kTag = "stackchan";
                                              app::beat_dance::led_brightness_step_ceiling(next_pct)));
                             }
                         } else if (ty >= 103 && ty <= 184) {
-                            // Centered [ < ] PREVIEW [ > ] Face Color picker:
-                            //   x < 130          -> PREVIOUS color (wraps 0 -> 5)
+                            // Centered [ < ] PREVIEW [ > ] Face Color picker (8 themes):
+                            //   x < 130          -> PREVIOUS color (wraps 0 -> 7)
                             //   130 <= x <= 190  -> neutral preview buffer (no step!)
-                            //   x > 190          -> NEXT color     (wraps 5 -> 0)
+                            //   x > 190          -> NEXT color     (wraps 7 -> 0)
                             // Press-down edge ONLY (never release-edge) + 160 ms debounce so
                             // finger roll on lift-off can never cause an accidental step.
                             slider_dragging = false;

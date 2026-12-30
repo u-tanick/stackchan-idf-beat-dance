@@ -62,7 +62,7 @@ struct FaceColorTheme {
     bool is_light_bg;
 };
 
-constexpr std::uint8_t kFaceColorThemeCount = 6u;
+constexpr std::uint8_t kFaceColorThemeCount = 8u;
 
 inline const FaceColorTheme& face_color_theme(std::uint8_t idx) noexcept
 {
@@ -71,8 +71,10 @@ inline const FaceColorTheme& face_color_theme(std::uint8_t idx) noexcept
         {"WHITE",   248, 250, 252,  18,  24,  38, true }, // 1: White bg / Dark fg
         {"CYBER",    10,  18,  42,  34, 211, 238, false}, // 2: Cyber Navy / Neon Cyan
         {"ACID",      8,  20,  14,  56, 255, 104, false}, // 3: Acid Dark / Acid Green
-        {"SAKURA",  252, 214, 232,  74,  20,  62, true }, // 4: Sakura Pink / Deep Plum
+        {"SAKURA",  255, 133, 179,  58,  12,  34, true }, // 4: Vivid Sakura Pink / Deep Berry
         {"RETRO",    24,  16,  10, 255, 192,  48, false}, // 5: Retro Dark / Amber Gold
+        {"GREEN",   104, 220, 136,  11,  46,  23, true }, // 6: Fresh Mint Green / Deep Forest
+        {"ORANGE",  255, 184,  48,  54,  28,   4, true }, // 7: Sunny Mango Orange / Deep Brown
     };
     return kThemes[(idx < kFaceColorThemeCount) ? idx : 0u];
 }

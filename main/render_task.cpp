@@ -183,7 +183,7 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
         // Divider
         sp->drawFastHLine(24, 102, 272, divider);
 
-        // --- Section 2: FACE COLOR (6 themes, bezel-free centered [ < ] PREVIEW [ > ] picker) ---
+        // --- Section 2: FACE COLOR (8 themes, bezel-free centered [ < ] PREVIEW [ > ] picker) ---
         sp->setTextDatum(lgfx::textdatum_t::middle_left);
         sp->setTextColor(muted, card_bg);
         sp->drawString("FACE COLOR", 30, 116);
@@ -228,9 +228,10 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
         sp->drawRoundRect(204, kPickY, 44, kPickH, 9, muted);
         sp->fillTriangle(234, kPickCy, 219, kPickCy - 9, 219, kPickCy + 9, white);
 
-        // 6 compact page dots below the center pill (y = 181)
+        // 8 compact page dots centered below the preview pill (y = 181, x = 125..195)
+        const int dots_start_x = 160 - (static_cast<int>(avatar::kFaceColorThemeCount) - 1) * 5;
         for (std::uint8_t i = 0; i < avatar::kFaceColorThemeCount; ++i) {
-            const int dx = 135 + static_cast<int>(i) * 10;
+            const int dx = dots_start_x + static_cast<int>(i) * 10;
             const bool active = (i == col_idx);
             sp->fillCircle(dx, 181, active ? 3 : 2, active ? ok_bg : track_bd);
         }
