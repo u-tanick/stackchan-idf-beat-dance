@@ -183,41 +183,56 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
         // Divider
         sp->drawFastHLine(24, 102, 272, divider);
 
-        // --- Section 2: FACE COLOR (5 themes, inset 45px from bezels) ---
+        // --- Section 2: FACE COLOR (6 themes, bezel-free centered [ < ] PREVIEW [ > ] picker) ---
         sp->setTextDatum(lgfx::textdatum_t::middle_left);
         sp->setTextColor(muted, card_bg);
-        sp->drawString("FACE COLOR", 30, 117);
+        sp->drawString("FACE COLOR", 30, 116);
 
+        char col_lbl[24];
+        std::snprintf(col_lbl, sizeof(col_lbl), "%u/%u %s",
+                      static_cast<unsigned>(col_idx + 1u),
+                      static_cast<unsigned>(avatar::kFaceColorThemeCount),
+                      avatar::face_color_theme(col_idx).label);
         sp->setTextDatum(lgfx::textdatum_t::middle_right);
         sp->setTextColor(ok_bg, card_bg);
-        sp->drawString(avatar::face_color_theme(col_idx).label, 290, 117);
+        sp->drawString(col_lbl, 290, 116);
 
-        // 5 larger rounded swatches (38x38, centers x = 64, 112, 160, 208, 256; pitch 48; 45px bezel inset)
-        constexpr int kSwatchY = 150;
-        constexpr int kSwatchW = 38;
-        constexpr int kSwatchH = 38;
+        // Centered controls well away from bezels:
+        //   Left  [ < ] : x =  72..116 (44x44, cy = 152)
+        //   Center pill : x = 122..198 (76x44, cy = 152)
+        //   Right [ > ] : x = 204..248 (44x44, cy = 152)
+        constexpr int kPickY = 130;
+        constexpr int kPickH = 44;
+        constexpr int kPickCy = kPickY + kPickH / 2; // 152
+
+        // Left [ < ] button
+        sp->fillRoundRect(72, kPickY, 44, kPickH, 9, track_bg);
+        sp->drawRoundRect(72, kPickY, 44, kPickH, 9, muted);
+        sp->fillTriangle(86, kPickCy, 101, kPickCy - 9, 101, kPickCy + 9, white);
+
+        // Large center preview pill with active theme bg/fg mini Stack-chan face
+        const auto& th = avatar::face_color_theme(col_idx);
+        const std::uint16_t s_bg = sp->color565(th.bg_r, th.bg_g, th.bg_b);
+        const std::uint16_t s_fg = sp->color565(th.fg_r, th.fg_g, th.fg_b);
+        sp->drawRoundRect(120, kPickY - 2, 80, kPickH + 4, 11, ok_bg);
+        sp->drawRoundRect(121, kPickY - 1, 78, kPickH + 2, 10, ok_bg);
+        sp->fillRoundRect(122, kPickY, 76, kPickH, 9, s_bg);
+        sp->drawRoundRect(122, kPickY, 76, kPickH, 9, white);
+        // Cute mini Stack-chan face preview (two eyes + pill mouth)
+        sp->fillCircle(148, kPickCy - 5, 4, s_fg);
+        sp->fillCircle(172, kPickCy - 5, 4, s_fg);
+        sp->fillRoundRect(149, kPickCy + 6, 22, 5, 2, s_fg);
+
+        // Right [ > ] button
+        sp->fillRoundRect(204, kPickY, 44, kPickH, 9, track_bg);
+        sp->drawRoundRect(204, kPickY, 44, kPickH, 9, muted);
+        sp->fillTriangle(234, kPickCy, 219, kPickCy - 9, 219, kPickCy + 9, white);
+
+        // 6 compact page dots below the center pill (y = 181)
         for (std::uint8_t i = 0; i < avatar::kFaceColorThemeCount; ++i) {
-            const int cx = 64 + static_cast<int>(i) * 48;
-            const int sx = cx - kSwatchW / 2;
-            const int sy = kSwatchY - kSwatchH / 2;
-            const auto& th = avatar::face_color_theme(i);
-            const std::uint16_t s_bg = sp->color565(th.bg_r, th.bg_g, th.bg_b);
-            const std::uint16_t s_fg = sp->color565(th.fg_r, th.fg_g, th.fg_b);
-            const bool selected = (i == col_idx);
-
-            if (selected) {
-                sp->drawRoundRect(sx - 4, sy - 4, kSwatchW + 8, kSwatchH + 8, 10, ok_bg);
-                sp->drawRoundRect(sx - 3, sy - 3, kSwatchW + 6, kSwatchH + 6, 9, ok_bg);
-                sp->drawRoundRect(sx - 2, sy - 2, kSwatchW + 4, kSwatchH + 4, 8, ok_bg);
-            }
-            sp->fillRoundRect(sx, sy, kSwatchW, kSwatchH, 7, s_bg);
-            sp->drawRoundRect(sx, sy, kSwatchW, kSwatchH, 7,
-                              selected ? white : ((i == 0u) ? muted : track_bd));
-
-            // Mini face preview (two eyes + pill mouth in theme's fg color)
-            sp->fillCircle(cx - 7, kSwatchY - 4, 3, s_fg);
-            sp->fillCircle(cx + 7, kSwatchY - 4, 3, s_fg);
-            sp->fillRoundRect(cx - 7, kSwatchY + 5, 14, 4, 2, s_fg);
+            const int dx = 135 + static_cast<int>(i) * 10;
+            const bool active = (i == col_idx);
+            sp->fillCircle(dx, 181, active ? 3 : 2, active ? ok_bg : track_bd);
         }
 
         // --- Section 3: Prominent [ OK ] button ---
