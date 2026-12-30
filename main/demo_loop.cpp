@@ -417,6 +417,7 @@ constexpr const char* kTag = "stackchan";
             static int beat_touch_max_dy = 0;
             static int beat_touch_peak_dx = 0;
             static int beat_touch_peak_dy = 0;
+            static std::uint32_t beat_touch_last_seen_ms = 0;
             static bool slider_wait_release_after_open = false;
             static bool slider_dragging = false;
             static bool color_tap_locked = false;
@@ -449,11 +450,39 @@ constexpr const char* kTag = "stackchan";
             }
 
             // Unified press/drag sampler shared by Settings overlay AND Beat Dance face gestures:
-            // prefers live raw M5.Touch coordinate (bypasses Touch_Class's +-8px _flickThresh
-            // freeze) AND falls back to direct FT6336U 0x38 I2C poll on CoreS3/StackChan so
-            // missed AW9523 GPIO21 INT edges or Touch_FT5x06 2-read memcmp retries while sliding
-            // can NEVER silently drop drag samples or turn a horizontal swipe into a tap!
+            // On CoreS3/StackChan, reads FT6336U 0x38 regs 0x02..0x06 directly in one atomic
+            // 5-byte I2C burst (zero AW9523 GPIO21 INT gating, zero Touch_FT5x06 2-read memcmp
+            // stalls during fast finger slides, zero Touch_Class +-8px _flickThresh freeze).
+            // Falls back to M5.Touch on other boards or if I2C NACKs.
             auto sample_beat_touch = [&](bool& out_pressed, int& out_tx, int& out_ty, const char*& out_src) {
+                const auto m5b = M5.getBoard();
+                if (m5b == m5::board_t::board_M5StackCoreS3 ||
+                    m5b == m5::board_t::board_M5StackCoreS3SE ||
+                    m5b == m5::board_t::board_M5StackChan) {
+                    std::uint8_t ft_buf[5] = {};
+                    if (m5::In_I2C.readRegister(0x38, 0x02, ft_buf, sizeof(ft_buf), 100'000)) {
+                        const std::uint8_t pts = ft_buf[0] & 0x0Fu;
+                        const std::uint8_t ev = (ft_buf[1] >> 6) & 0x03u;
+                        if (pts >= 1u && pts <= 2u && (ev == 0u || ev == 2u)) {
+                            m5gfx::touch_point_t pt{};
+                            pt.x = static_cast<std::int16_t>(((ft_buf[1] & 0x0Fu) << 8) | ft_buf[2]);
+                            pt.y = static_cast<std::int16_t>(((ft_buf[3] & 0x0Fu) << 8) | ft_buf[4]);
+                            pt.size = 1;
+                            pt.id = (ft_buf[3] >> 4) & 0x0Fu;
+                            M5.Display.convertRawXY(&pt, 1);
+                            out_pressed = true;
+                            out_tx = pt.x;
+                            out_ty = pt.y;
+                            out_src = "FT";
+                            return;
+                        }
+                        out_pressed = false;
+                        out_tx = td.x;
+                        out_ty = td.y;
+                        out_src = "FT";
+                        return;
+                    }
+                }
                 out_pressed = td.isPressed();
                 out_tx = td.x;
                 out_ty = td.y;
@@ -463,29 +492,6 @@ constexpr const char* kTag = "stackchan";
                     M5.Display.convertRawXY(&pt, 1);
                     out_tx = pt.x;
                     out_ty = pt.y;
-                } else if (!out_pressed) {
-                    const auto m5b = M5.getBoard();
-                    if (m5b == m5::board_t::board_M5StackCoreS3 ||
-                        m5b == m5::board_t::board_M5StackCoreS3SE ||
-                        m5b == m5::board_t::board_M5StackChan) {
-                        std::uint8_t ft_buf[5] = {};
-                        if (m5::In_I2C.readRegister(0x38, 0x02, ft_buf, sizeof(ft_buf), 100'000)) {
-                            const std::uint8_t pts = ft_buf[0] & 0x0Fu;
-                            const std::uint8_t ev = (ft_buf[1] >> 6) & 0x03u;
-                            if (pts >= 1u && pts <= 2u && (ev == 0u || ev == 2u)) {
-                                m5gfx::touch_point_t pt{};
-                                pt.x = static_cast<std::int16_t>(((ft_buf[1] & 0x0Fu) << 8) | ft_buf[2]);
-                                pt.y = static_cast<std::int16_t>(((ft_buf[3] & 0x0Fu) << 8) | ft_buf[4]);
-                                pt.size = 1;
-                                pt.id = (ft_buf[3] >> 4) & 0x0Fu;
-                                M5.Display.convertRawXY(&pt, 1);
-                                out_pressed = true;
-                                out_tx = pt.x;
-                                out_ty = pt.y;
-                                out_src = "FT";
-                            }
-                        }
-                    }
                 }
             };
 
@@ -640,12 +646,13 @@ constexpr const char* kTag = "stackchan";
                 const char* t_src = "M5";
                 sample_beat_touch(t_pressed, t_x, t_y, t_src);
 
-                // Press start: catch both M5.Touch wasPressed() and direct FT6336U press edge
-                if ((!beat_touch_active && t_pressed) || (td.wasPressed() && t_pressed && !beat_touch_active)) {
+                // Press start: catch direct FT6336U / M5.Touch press start
+                if (!beat_touch_active && t_pressed) {
                     beat_touch_active = true;
                     beat_touch_swiped = false;
                     beat_touch_long_fired = false;
                     beat_touch_press_ms = now_ms;
+                    beat_touch_last_seen_ms = now_ms;
                     beat_touch_x0 = std::clamp<int>(t_x, 0, 319);
                     beat_touch_y0 = std::clamp<int>(t_y, 0, 239);
                     beat_touch_x1 = beat_touch_x0;
@@ -660,11 +667,12 @@ constexpr const char* kTag = "stackchan";
                              static_cast<unsigned>(td.state));
                 }
 
-                // Active drag/hold: track live raw coords every 20 ms tick (zero _flickThresh
+                // Active drag/hold: track live FT6336U coords every 20 ms tick (zero _flickThresh
                 // freeze & zero FT5x06 moving-finger drops!). Fire horizontal/vertical swipe
                 // immediately once travel crosses >= 24 px, OR open Settings overlay on >= 500 ms
                 // stationary long-press (travel < 20 px).
                 if (beat_touch_active && t_pressed) {
+                    beat_touch_last_seen_ms = now_ms;
                     beat_touch_x1 = std::clamp<int>(t_x, 0, 319);
                     beat_touch_y1 = std::clamp<int>(t_y, 0, 239);
                     const int dx = beat_touch_x1 - beat_touch_x0;
@@ -707,27 +715,17 @@ constexpr const char* kTag = "stackchan";
                     }
                 }
 
-                // Release: evaluate peak swipe travel first; ONLY a crisp stationary short tap
-                // (max travel <= 14 px, < 450 ms) can ever trigger hot corners or LED mode cycle,
-                // so a horizontal/vertical swipe can NEVER accidentally switch LED lighting pattern.
-                if (beat_touch_active && !t_pressed) {
-                    if (td.wasReleased() && (td.x != 0 || td.y != 0)) {
-                        const int rdx = std::clamp<int>(td.x, 0, 319) - beat_touch_x0;
-                        const int rdy = std::clamp<int>(td.y, 0, 239) - beat_touch_y0;
-                        if (std::abs(rdx) > beat_touch_max_dx) {
-                            beat_touch_max_dx = std::abs(rdx);
-                            beat_touch_peak_dx = rdx;
-                        }
-                        if (std::abs(rdy) > beat_touch_max_dy) {
-                            beat_touch_max_dy = std::abs(rdy);
-                            beat_touch_peak_dy = rdy;
-                        }
-                    }
+                // Release: bridge brief <=60 ms capacitive dropouts mid-swipe so a fast horizontal
+                // or vertical swipe across a weak touch cell stays one continuous gesture.
+                // LED lighting pattern switching on face tap/swipe is completely disabled; only
+                // horizontal swipe (9 face variants), vertical swipe (hands ON/OFF), 500 ms
+                // long-press (Settings overlay), and UI hot-corner taps are active on the face.
+                if (beat_touch_active && !t_pressed && (now_ms - beat_touch_last_seen_ms) >= 60u) {
                     const int dx = beat_touch_peak_dx;
                     const int dy = beat_touch_peak_dy;
                     const int adx = beat_touch_max_dx;
                     const int ady = beat_touch_max_dy;
-                    const std::uint32_t held_ms = now_ms - beat_touch_press_ms;
+                    const std::uint32_t held_ms = beat_touch_last_seen_ms - beat_touch_press_ms;
                     const bool already_swiped = beat_touch_swiped;
                     const bool long_fired = beat_touch_long_fired;
                     beat_touch_active = false;
@@ -744,15 +742,9 @@ constexpr const char* kTag = "stackchan";
                             ESP_LOGI(kTag, "[SC:TOUCH] swipe_v(rel) dx=%d dy=%d -> hands=%s",
                                      dx, dy, he ? "ON" : "OFF");
                         } else if (adx <= 14 && ady <= 14 && held_ms < 450u) {
-                            // Genuine stationary short tap ONLY (never swallow swipes!)
+                            // Genuine stationary short tap: allow UI hot corners only (NO LED mode switching!).
                             const bool consumed = app::screens::handle_tap(beat_touch_x0, beat_touch_y0);
-                            if (!consumed && !app::screens::overlay_active()) {
-                                const auto lm = app::beat_dance::cycle_led_mode();
-                                ESP_LOGI(kTag, "[SC:TOUCH] tap x=%d y=%d (%lums) -> led=%s",
-                                         beat_touch_x0, beat_touch_y0,
-                                         static_cast<unsigned long>(held_ms),
-                                         app::beat_dance::led_mode_label(lm));
-                            } else {
+                            if (consumed) {
                                 ESP_LOGI(kTag, "[SC:TOUCH] tap x=%d y=%d (UI hot corner)",
                                          beat_touch_x0, beat_touch_y0);
                             }
