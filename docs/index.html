@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Stack-chan — Beat Dance Edition (Unofficial Mod) Web Flasher</title>
-  <meta name="description" content="非公式コミュニティMOD「Beat Dance Edition v1.0.1」for stackchan-idf (M5Stack CoreS3) ブラウザ書き込みページ">
+  <meta name="description" content="非公式コミュニティMOD「Beat Dance Edition v1.1.0」for stackchan-idf (M5Stack CoreS3) ブラウザ書き込みページ">
   <script
     type="module"
     src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"
@@ -354,9 +354,9 @@
         </div>
         <div class="ver-box">
           <div class="label">Custom Mod Build</div>
-          <div class="value green">Beat Dance Edition v1.0.1</div>
+          <div class="value green">Beat Dance Edition v1.1.0</div>
           <div class="meta">
-            Target: M5Stack CoreS3 (ESP32-S3, 16MB ADR-001) · ESP-NOW Ch 1 · <code>c076b42</code>
+            Target: M5Stack CoreS3 (ESP32-S3, 16MB ADR-001) · ESP-NOW Ch 1 · <code>fdf5b85</code>
           </div>
         </div>
       </div>
@@ -376,7 +376,7 @@
       </p>
 
       <div class="action-center">
-        <esp-web-install-button manifest="./manifest_stackchan_beat_dance.json?v=1.0.1">
+        <esp-web-install-button manifest="./manifest_stackchan_beat_dance.json?v=1.1.0">
           <button slot="activate" class="neon-btn primary">
             🤖 Beat Dance ｽﾀｯｸﾁｬﾝを書き込む
           </button>
@@ -405,7 +405,11 @@
       </div>
       <div class="guide-grid">
         <div class="guide-item">
-          <h3>⚙️ 設定オーバーレイ（v1.0.1 NEW）</h3>
+          <h3>📡 複数台ロックステップ &amp; 無線検出（v1.1.0 NEW）</h3>
+          <p>親機の無線スキャンへ自動応答（衝突回避ジッタ付き）！パケット位相同期により<strong>複数台のｽﾀｯｸﾁｬﾝが左右完全同方向でロックステップダンス</strong>＆SCS0009 サーボ自動復帰（過負荷/瞬断保護）搭載。</p>
+        </div>
+        <div class="guide-item">
+          <h3>⚙️ 設定オーバーレイ（1.0秒長押し）</h3>
           <p><span class="key">1.0秒長押し</span>で設定画面を起動。<strong>4段階 LED 明るさ</strong>（OFF / LOW / MID / HIGH、M5Base PY32 &amp; GROVE NEKOMIMI LED を独立最適制御・ライブプレビュー付き）＋<strong>8色ビビッド・フェイスカラー</strong>を切替えて <code>OK</code> で NVS 保存。</p>
         </div>
         <div class="guide-item">
@@ -413,12 +417,8 @@
           <p><span class="key">左右スワイプ</span>で 9 種類のフェイス（B-Boyキャップ / ボストン眼鏡 / DJヘッドホン / ミニ王冠 / ヒゲ等）、<span class="key">上下スワイプ</span>で漫画手 ON / OFF を軽快に切替（NVS自動保存）。</p>
         </div>
         <div class="guide-item">
-          <h3>📡 ESP-NOW Ch 1 自動シンクロ</h3>
-          <p>ペアリング設定不要！Beat Dance 版 KANTAN Play core を演奏すると即座にビート首振り・3段パッド1軸コレオグラフィ・口パクが連動します。</p>
-        </div>
-        <div class="guide-item">
           <h3>🌈 PY32 + NEKOMIMI LED &amp; 360°回転</h3>
-          <p>M5Base PY32 12-LED と GROVE NEKOMIMI 18-LED の両方に対応（無音時は完全消灯）。バッテリー駆動時のバンザイ演出では交互360°回転も発動します！</p>
+          <p>M5Base PY32 12-LED と GROVE NEKOMIMI 18-LED の両方に対応（無音時は完全消灯）。バッテリー駆動時のバンザイ演出では交互360°回転（EEPROM復帰検証付き）も発動します！</p>
         </div>
       </div>
     </section>
