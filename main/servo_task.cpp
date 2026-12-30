@@ -111,6 +111,46 @@ void servo_task_entry(void* arg)
     bool torque_on = false;
     bool last_enabled = true;
     std::uint32_t release_at = 0; // when to drop torque after the current move
+    std::uint32_t last_torque_refresh_ms = 0;
+    std::uint32_t last_recover_ms = 0;
+    std::uint8_t yaw_err_streak = 0;
+    std::uint8_t pitch_err_streak = 0;
+
+    // SCS0009 fault / brownout / overload recovery helper:
+    // Cycles TORQUE_ENABLE 0 -> 1 to clear hardware overload/voltage latch and verifies
+    // yaw EEPROM position-mode limits were never left at [0,0].
+    auto recover_servo = [&](scs_servo::ScsServo& srv, bool is_yaw, scs_servo::ScsError err) {
+        const std::uint32_t t = now_ms();
+        if (last_recover_ms != 0 && (t - last_recover_ms) < 1500u) {
+            return;
+        }
+        last_recover_ms = t;
+        ESP_LOGW(kTag, "[SC:SERVO_RECOVER] id=%u (%s) err=%d -> cycling torque & verifying mode",
+                 static_cast<unsigned>(srv.id()), is_yaw ? "yaw" : "pitch", static_cast<int>(err));
+        (void)srv.enable_torque(false);
+        vTaskDelay(pdMS_TO_TICKS(15));
+        if (is_yaw) {
+            if (auto lim = srv.read_angle_limits(); lim && lim->first == 0 && lim->second == 0) {
+                ESP_LOGW(kTag, "[SC:SERVO_RECOVER] yaw limits were [0,0], restoring [%u,%u]",
+                         static_cast<unsigned>(yaw_lim_min), static_cast<unsigned>(yaw_lim_max));
+                (void)srv.set_eeprom_lock(false);
+                vTaskDelay(pdMS_TO_TICKS(5));
+                (void)srv.write_angle_limits(yaw_lim_min, yaw_lim_max);
+                vTaskDelay(pdMS_TO_TICKS(5));
+                (void)srv.set_eeprom_lock(true);
+                vTaskDelay(pdMS_TO_TICKS(5));
+            }
+        }
+        if (auto r = srv.enable_torque(true); r) {
+            ESP_LOGI(kTag, "[SC:SERVO_RECOVER] id=%u torque re-enabled OK", static_cast<unsigned>(srv.id()));
+            torque_on = true;
+            last_torque_refresh_ms = now_ms();
+        } else {
+            ESP_LOGW(kTag, "[SC:SERVO_RECOVER] id=%u torque re-enable failed err=%d",
+                     static_cast<unsigned>(srv.id()), static_cast<int>(r.error()));
+            torque_on = false;
+        }
+    };
 
     // Range-setting mode: torque off (so the user moves the head by hand) and
     // poll present-position every ~150 ms so the settings UIs can show / capture
@@ -274,18 +314,29 @@ void servo_task_entry(void* arg)
                     }
                 }
 
-                // Guaranteed motor stop + EEPROM position-mode restore + smooth return to 0 deg.
+                // Guaranteed motor stop + EEPROM position-mode restore (up to 3 verified retries) + return to 0 deg.
                 (void)yaw.write_pwm(0);
                 vTaskDelay(pdMS_TO_TICKS(25));
-                (void)yaw.enable_torque(false);
-                (void)yaw.set_eeprom_lock(false);
-                vTaskDelay(pdMS_TO_TICKS(5));
-                (void)yaw.write_angle_limits(yaw_lim_min, yaw_lim_max);
-                vTaskDelay(pdMS_TO_TICKS(5));
-                (void)yaw.set_eeprom_lock(true);
+                bool limits_restored = false;
+                for (int attempt = 0; attempt < 3 && !limits_restored; ++attempt) {
+                    (void)yaw.enable_torque(false);
+                    (void)yaw.set_eeprom_lock(false);
+                    vTaskDelay(pdMS_TO_TICKS(6));
+                    (void)yaw.write_angle_limits(yaw_lim_min, yaw_lim_max);
+                    vTaskDelay(pdMS_TO_TICKS(6));
+                    (void)yaw.set_eeprom_lock(true);
+                    vTaskDelay(pdMS_TO_TICKS(6));
+                    if (auto lim = yaw.read_angle_limits(); lim && (lim->first != 0 || lim->second != 0)) {
+                        limits_restored = true;
+                    } else {
+                        ESP_LOGW(kTag, "[SC:SPIN360] restore verify attempt %d failed, retrying", attempt + 1);
+                        vTaskDelay(pdMS_TO_TICKS(15));
+                    }
+                }
                 vTaskDelay(pdMS_TO_TICKS(10));
                 (void)yaw.enable_torque(true);
                 torque_on = true;
+                last_torque_refresh_ms = now_ms();
                 (void)yaw.write_goal_position(yaw_zero_raw, 260, 0);
                 last_yaw_target = yaw_zero_raw;
                 release_at = now_ms() + 450;
@@ -316,11 +367,22 @@ void servo_task_entry(void* arg)
         const std::uint16_t goal_speed = move_time != 0 ? 0 : speed;
 
         if (yaw_target != last_yaw_target || pitch_target != last_pitch_target) {
-            // Engage torque just before driving.
-            if (!torque_on) {
-                (void)yaw.enable_torque(true);
-                (void)pitch.enable_torque(true);
-                torque_on = true;
+            const std::uint32_t t_now = now_ms();
+            // Engage torque before driving, and periodically re-assert every 2.5s during
+            // continuous dancing so a silent SCS0009 brownout/RAM torque drop self-heals!
+            const bool need_torque_refresh =
+                !torque_on || (last_torque_refresh_ms == 0) || ((t_now - last_torque_refresh_ms) >= 2500u);
+            if (need_torque_refresh) {
+                auto ry = yaw.enable_torque(true);
+                if (!ry) { ry = yaw.enable_torque(true); }
+                auto rp = pitch.enable_torque(true);
+                if (!rp) { rp = pitch.enable_torque(true); }
+                if (!ry) { recover_servo(yaw, true, ry.error()); }
+                if (!rp) { recover_servo(pitch, false, rp.error()); }
+                torque_on = (static_cast<bool>(ry) || static_cast<bool>(rp));
+                if (torque_on) {
+                    last_torque_refresh_ms = t_now;
+                }
             }
             std::uint32_t mv = kMinHoldMs;
             if (move_time != 0 && move_time > mv) mv = move_time;  // 時間ベースは既知
@@ -331,8 +393,19 @@ void servo_task_entry(void* arg)
                                                 : move_ms(last_yaw_target, yaw_target, speed);
                     if (a > mv) mv = a;
                 }
-                (void)yaw.write_goal_position(yaw_target, goal_time, goal_speed);
-                last_yaw_target = yaw_target;
+                if (auto r = yaw.write_goal_position(yaw_target, goal_time, goal_speed); r) {
+                    last_yaw_target = yaw_target;
+                    yaw_err_streak = 0;
+                } else {
+                    ++yaw_err_streak;
+                    if (r.error() == scs_servo::ScsError::ServoError || yaw_err_streak >= 2u) {
+                        recover_servo(yaw, true, r.error());
+                        if (auto r2 = yaw.write_goal_position(yaw_target, goal_time, goal_speed); r2) {
+                            last_yaw_target = yaw_target;
+                            yaw_err_streak = 0;
+                        }
+                    }
+                }
             }
             if (pitch_target != last_pitch_target) {
                 if (move_time == 0) {
@@ -341,8 +414,19 @@ void servo_task_entry(void* arg)
                                                 : move_ms(last_pitch_target, pitch_target, speed);
                     if (a > mv) mv = a;
                 }
-                (void)pitch.write_goal_position(pitch_target, goal_time, goal_speed);
-                last_pitch_target = pitch_target;
+                if (auto r = pitch.write_goal_position(pitch_target, goal_time, goal_speed); r) {
+                    last_pitch_target = pitch_target;
+                    pitch_err_streak = 0;
+                } else {
+                    ++pitch_err_streak;
+                    if (r.error() == scs_servo::ScsError::ServoError || pitch_err_streak >= 2u) {
+                        recover_servo(pitch, false, r.error());
+                        if (auto r2 = pitch.write_goal_position(pitch_target, goal_time, goal_speed); r2) {
+                            last_pitch_target = pitch_target;
+                            pitch_err_streak = 0;
+                        }
+                    }
+                }
             }
             release_at = now_ms() + mv + kSettleMarginMs;
         } else if (torque_on && now_ms() >= release_at) {
@@ -350,6 +434,7 @@ void servo_task_entry(void* arg)
             (void)yaw.enable_torque(false);
             (void)pitch.enable_torque(false);
             torque_on = false;
+            last_torque_refresh_ms = 0;
         }
 
         vTaskDelayUntil(&last_wake, kPeriodTicks);

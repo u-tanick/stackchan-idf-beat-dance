@@ -232,6 +232,8 @@ void beat_dance_task(void*)
     std::uint16_t cmd_move_ms = 220;
 
     int sway_dir = 1;
+    std::uint8_t prev_tick_step64 = 0xFFu;
+    std::uint8_t last_env_qbeat = 0xFFu;
     bool nod_up = false;
     float nod_return_pitch = 3.0f;
     std::int8_t next_phys_spin_dir = 1; // Strictly alternates +1 (CW) -> -1 (CCW) for zero net twist
@@ -369,8 +371,10 @@ void beat_dance_task(void*)
 
     // Steady, predictable Quarter-Note Groove during Play:
     // Smooth, well-mannered alternating Yaw-only head sway (-20 deg <-> +20 deg, Pitch 0 deg, 280..320ms).
-    // Automatically yields to live manual button presses (900ms spotlight), Scratch, and Gater.
-    auto step_beat_groove = [&](std::uint32_t ts) {
+    // Uses deterministic packet-phase direction (forced_dir = +1 / -1) whenever available so
+    // multiple Stack-chans ALWAYS turn the exact same Left/Right direction in lockstep even after
+    // packet drops or mid-song selection changes!
+    auto step_beat_groove = [&](std::uint32_t ts, int forced_dir = 0) {
         if (scratch_active || g_gater_override.load(std::memory_order_relaxed) ||
             ts < manual_override_until_ms || nod_up) {
             return;
@@ -379,7 +383,11 @@ void beat_dance_task(void*)
             return;
         }
         last_groove_ms = ts;
-        sway_dir = -sway_dir;
+        if (forced_dir != 0) {
+            sway_dir = (forced_dir > 0) ? 1 : -1;
+        } else {
+            sway_dir = -sway_dir;
+        }
         const float beat_ms_f = 60000.0f / std::clamp(bpm, 50.0f, 220.0f);
         const std::uint16_t groove_move_ms = static_cast<std::uint16_t>(
             std::clamp<float>(beat_ms_f * 0.62f, 280.0f, 320.0f));
@@ -438,6 +446,16 @@ void beat_dance_task(void*)
                     if (next_groove_ms == 0) {
                         next_groove_ms = now;
                     }
+                    // Multi-unit phase lock: ENVELOPE carries step_phase (0..63) in led_pattern at 30 Hz.
+                    // If a unit joins mid-song or drops a TICK packet, resync quarter-note Yaw parity within 33 ms.
+                    const std::uint8_t env_step64 = p.led_pattern & 0x3Fu;
+                    const std::uint8_t qbeat = (env_step64 >> 4) & 0x03u;
+                    if (last_env_qbeat != 0xFFu && qbeat != last_env_qbeat) {
+                        const int sync_dir = ((qbeat & 1u) == 0u) ? 1 : -1;
+                        next_groove_ms = now + beat_ms;
+                        step_beat_groove(now, sync_dir);
+                    }
+                    last_env_qbeat = qbeat;
                 }
                 if (combined > 0.04f || playing) {
                     last_active_ms = now;
@@ -526,17 +544,18 @@ void beat_dance_task(void*)
                         apply_pitch_only(pitch, 120, now + std::min<std::uint32_t>(half_beat_ms, 185u), 0.0f);
                     } else if (phys_row == 1u) {
                         // Middle Row (中段): clean tactile Yaw LEFT/RIGHT mirror ONLY (Pitch held at 0)
-                        // with smart same-side bounce so repeat presses always produce a crisp swing.
+                        // with deterministic packet-parity bounce on repeated hits so all units match.
                         static constexpr float kMidColYaw[4] = {-34.0f, -24.0f, 24.0f, 34.0f};
                         float yaw = kMidColYaw[phys_col] * (0.90f + 0.10f * vel);
                         if (std::fabs(yaw - cmd_yaw) < 18.0f) {
-                            yaw = (cmd_yaw >= 0.0f) ? -30.0f : 30.0f;
+                            yaw = ((p.seq_num & 1u) == 0u) ? 30.0f : -30.0f;
                         }
                         sway_dir = (yaw >= 0.0f) ? 1 : -1;
                         apply_yaw_only(yaw, 180);
                     } else {
-                        // Bottom Row (下段, non-Banzai): smooth alternating +/-30 deg Yaw ONLY (Pitch held at 0)
-                        sway_dir = -sway_dir;
+                        // Bottom Row (下段, non-Banzai): deterministic packet-parity +/-30 deg Yaw ONLY
+                        // (Pitch held at 0) so multiple Stack-chans never drift 180 deg opposite.
+                        sway_dir = ((p.seq_num & 1u) == 0u) ? 1 : -1;
                         apply_yaw_only(sway_dir * 30.0f, 180);
                     }
                 };
@@ -696,7 +715,25 @@ void beat_dance_task(void*)
                     is_idle = false;
                     transport_playing_until_ms = now + 650u;
                     next_groove_ms = now + beat_ms;
-                    step_beat_groove(now);
+                    const std::uint8_t step64 = p.note_number & 0x3Fu;
+                    const std::uint8_t delta = (prev_tick_step64 <= 63u)
+                                                   ? static_cast<std::uint8_t>((step64 - prev_tick_step64) & 63u)
+                                                   : 16u;
+                    prev_tick_step64 = step64;
+                    last_env_qbeat = (step64 >> 4) & 0x03u;
+                    int tick_dir = 0;
+                    if (delta == 32u) {
+                        // 0.5x SP-DWN (ticks at step64 = 0, 32)
+                        tick_dir = (((step64 >> 5) & 1u) == 0u) ? 1 : -1;
+                    } else if ((step64 & 15u) != 0u || (delta > 0u && delta <= 12u)) {
+                        // 1.5x SP-UP (6 ticks/bar: step64 = 0, 12, 20, 32, 44, 52)
+                        const std::uint32_t slot6 = ((static_cast<std::uint32_t>(step64) + 4u) * 6u) >> 6;
+                        tick_dir = ((slot6 & 1u) == 0u) ? 1 : -1;
+                    } else {
+                        // 1.0x standard quarter-note beats (0, 16, 32, 48 -> +1, -1, +1, -1)
+                        tick_dir = (((step64 >> 4) & 1u) == 0u) ? 1 : -1;
+                    }
+                    step_beat_groove(now, tick_dir);
 
                     const bool downbeat = (p.note_number == 0);
                     if (downbeat && now >= pad_led_lock_until_ms) {
@@ -729,6 +766,8 @@ void beat_dance_task(void*)
                 transport_playing_until_ms = 0;
                 next_groove_ms = 0;
                 last_groove_ms = 0;
+                prev_tick_step64 = 0xFFu;
+                last_env_qbeat = 0xFFu;
                 shout_until_ms = 0;
                 banzai_until_ms = 0;
                 drum_bounce_until_ms = 0;
@@ -794,6 +833,8 @@ void beat_dance_task(void*)
                     set_gater_override(active, p.velocity);
                     if (active) {
                         gater_until_ms = now + 10000u;
+                        gater_color_step = 0u;
+                        last_gater_strobe_on = false;
                         last_active_ms = now;
                         is_idle = false;
                         ESP_LOGI(kTag, "[SC:ACT_FX] GATER ON param=%u",
@@ -902,6 +943,8 @@ void beat_dance_task(void*)
             transport_playing_until_ms = 0;
             next_groove_ms = 0;
             last_groove_ms = 0;
+            prev_tick_step64 = 0xFFu;
+            last_env_qbeat = 0xFFu;
             led_flash = 0.0f;
             led_flash_hold_until_ms = 0;
             pad_led_lock_until_ms = 0;
@@ -1002,10 +1045,11 @@ void beat_dance_task(void*)
             if (strobe_on && !last_gater_strobe_on) {
                 gater_color_step = static_cast<std::uint8_t>((gater_color_step + 1u) % 4u);
                 if (!scratch_active) {
-                    hand_side_toggle = -hand_side_toggle;
+                    const std::int8_t gdir = ((gater_color_step & 1u) == 0u) ? 1 : -1;
+                    hand_side_toggle = gdir;
                     drum_bounce_until_ms = now + 120u;
-                    emit_drum_hand(static_cast<std::int8_t>(hand_side_toggle), 0.45f);
-                    apply_yaw_only((hand_side_toggle > 0) ? 10.0f : -10.0f, kMinSafeServoMs);
+                    emit_drum_hand(gdir, 0.45f);
+                    apply_yaw_only(gdir * 10.0f, kMinSafeServoMs);
                     last_pad_servo_ms = now;
                 }
             }
