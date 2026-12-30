@@ -68,11 +68,15 @@ void hsv_to_rgb(float h, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b) noex
     }
 }
 
-// 8-bit channel × 8-bit gain → 8-bit (rounding away from 0 isn't worth the
-// cycles here — the strip can't resolve sub-LSB differences anyway).
+// 8-bit channel × 8-bit gain → 8-bit with vivid low-level floor:
+// when gain == 0 or c == 0, strictly return 0 (OFF stays 0x00);
+// when both are non-zero, floor to at least 1 so gentle LOW=6 nightlight
+// colors remain vivid instead of rounding to black.
 inline std::uint8_t scale8(std::uint8_t c, std::uint8_t gain) noexcept
 {
-    return static_cast<std::uint8_t>((static_cast<std::uint16_t>(c) * gain) / 255);
+    if (c == 0u || gain == 0u) return 0u;
+    const std::uint16_t scaled = (static_cast<std::uint16_t>(c) * gain + 127u) / 255u;
+    return static_cast<std::uint8_t>(scaled == 0u ? 1u : scaled);
 }
 
 void led_task_entry(void* arg)

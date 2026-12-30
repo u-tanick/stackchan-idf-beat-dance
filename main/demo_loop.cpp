@@ -416,6 +416,7 @@ constexpr const char* kTag = "stackchan";
             static int beat_touch_max_dy = 0;
             static bool slider_wait_release_after_open = false;
             static bool slider_dragging = false;
+            static bool color_dragging = false;
             static bool slider_ok_armed = false;
 
             const bool overlay_up = app::screens::overlay_active();
@@ -439,23 +440,31 @@ constexpr const char* kTag = "stackchan";
             }
 
             if (led_slider_up && !overlay_up) {
-                // LED Brightness Slider overlay is open: suppress all face/hands swipes
-                // and settings taps; handle 4-step snapped slider (OFF/LOW/MID/HIGH) + OK.
+                // Settings overlay is open: suppress all face/hands swipes and settings taps.
+                // Hit-boxes span FULL screen width (x = 0..319) with generous Y bands so outer
+                // stops & swatches are 100% easy to tap despite CoreS3 left/right bezels.
                 beat_touch_active = false;
                 beat_touch_swiped = false;
                 beat_touch_long_fired = false;
 
                 auto snap_x_to_pct = [](int tx) -> std::uint8_t {
-                    // 4 tick stops at x = 44, 121, 199, 276 (midpoints: 82, 160, 238)
-                    if (tx < 82) return 0u;    // OFF  (0%)
-                    if (tx < 160) return 33u;  // LOW  (33%)
-                    if (tx < 238) return 67u;  // MID  (67%)
-                    return 100u;               // HIGH (100%)
+                    // Visual stops inset at x = 54, 125, 195, 266; full-width Voronoi zones:
+                    //   [0..89] -> OFF(0%), [90..159] -> LOW(33%), [160..229] -> MID(67%), [230..319] -> HIGH(100%)
+                    if (tx < 90) return 0u;    // OFF  (0%,  ceil 0/255)
+                    if (tx < 160) return 33u;  // LOW  (33%, ceil 6/255)
+                    if (tx < 230) return 67u;  // MID  (67%, ceil 24/255)
+                    return 100u;               // HIGH (100%, ceil 88/255)
                 };
                 auto x_to_color_idx = [](int tx) -> std::uint8_t {
-                    // 6 swatches centered at x = 42, 89, 136, 183, 230, 277 (pitch 47)
-                    const int idx = std::clamp((tx - 19) / 47, 0, 5);
-                    return static_cast<std::uint8_t>(idx);
+                    // Visual 6 swatches inset at x = 52, 95, 138, 181, 224, 267 (pitch 43);
+                    // full-width contiguous Voronoi zones across x = 0..319:
+                    //   [0..73]->0, [74..116]->1, [117..159]->2, [160..202]->3, [203..245]->4, [246..319]->5
+                    if (tx < 74) return 0u;
+                    if (tx < 117) return 1u;
+                    if (tx < 160) return 2u;
+                    if (tx < 203) return 3u;
+                    if (tx < 246) return 4u;
+                    return 5u;
                 };
 
                 if (slider_wait_release_after_open) {
@@ -463,11 +472,12 @@ constexpr const char* kTag = "stackchan";
                         slider_wait_release_after_open = false;
                     }
                 } else {
-                    if (td.wasPressed() || (!slider_dragging && !slider_ok_armed && td.isPressed())) {
-                        const int tx = td.x;
+                    if (td.wasPressed() || (!slider_dragging && !color_dragging && !slider_ok_armed && td.isPressed())) {
+                        const int tx = std::clamp<int>(td.x, 0, 319);
                         const int ty = td.y;
-                        if (ty >= 30 && ty <= 102 && tx >= 8 && tx <= 312) {
+                        if (ty >= 14 && ty <= 102) {
                             slider_dragging = true;
+                            color_dragging = false;
                             slider_ok_armed = false;
                             const std::uint8_t next_pct = snap_x_to_pct(tx);
                             const std::uint8_t prev_pct =
@@ -480,8 +490,9 @@ constexpr const char* kTag = "stackchan";
                                          static_cast<unsigned>(
                                              app::beat_dance::led_brightness_step_ceiling(next_pct)));
                             }
-                        } else if (ty >= 110 && ty <= 180 && tx >= 10 && tx <= 310) {
+                        } else if (ty >= 103 && ty <= 182) {
                             slider_dragging = false;
+                            color_dragging = true;
                             slider_ok_armed = false;
                             const std::uint8_t next_col = x_to_color_idx(tx);
                             const std::uint8_t prev_col =
@@ -491,14 +502,16 @@ constexpr const char* kTag = "stackchan";
                                 ESP_LOGI(kTag, "[SC:FACE] color theme -> %u",
                                          static_cast<unsigned>(next_col));
                             }
-                        } else if (ty >= 184 && ty <= 236 && tx >= 72 && tx <= 248) {
+                        } else if (ty >= 183 && ty <= 239 && tx >= 56 && tx <= 264) {
                             slider_ok_armed = true;
                             slider_dragging = false;
+                            color_dragging = false;
                         }
                     }
 
                     if (slider_dragging && td.isPressed()) {
-                        const std::uint8_t next_pct = snap_x_to_pct(td.x);
+                        const int tx = std::clamp<int>(td.x, 0, 319);
+                        const std::uint8_t next_pct = snap_x_to_pct(tx);
                         const std::uint8_t prev_pct =
                             g_state->led.user_brightness_pct.load(std::memory_order_relaxed);
                         if (next_pct != prev_pct) {
@@ -509,6 +522,16 @@ constexpr const char* kTag = "stackchan";
                                      static_cast<unsigned>(
                                          app::beat_dance::led_brightness_step_ceiling(next_pct)));
                         }
+                    } else if (color_dragging && td.isPressed()) {
+                        const int tx = std::clamp<int>(td.x, 0, 319);
+                        const std::uint8_t next_col = x_to_color_idx(tx);
+                        const std::uint8_t prev_col =
+                            g_state->face.face_color_idx.load(std::memory_order_relaxed);
+                        if (next_col != prev_col) {
+                            app::beat_dance::set_face_color_preview_idx(next_col);
+                            ESP_LOGI(kTag, "[SC:FACE] color drag -> %u",
+                                     static_cast<unsigned>(next_col));
+                        }
                     }
 
                     if (td.wasReleased() || !td.isPressed()) {
@@ -516,12 +539,13 @@ constexpr const char* kTag = "stackchan";
                             const bool in_ok =
                                 (!td.wasReleased()) ||
                                 (td.x == 0 && td.y == 0) ||
-                                (td.y >= 178 && td.y <= 240 && td.x >= 56 && td.x <= 264);
+                                (td.y >= 176 && td.y <= 239 && td.x >= 40 && td.x <= 280);
                             if (in_ok) {
                                 app::beat_dance::commit_led_brightness_overlay();
                             }
                         }
                         slider_dragging = false;
+                        color_dragging = false;
                         slider_ok_armed = false;
                     }
                 }

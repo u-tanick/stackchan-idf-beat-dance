@@ -96,16 +96,17 @@ void draw_mute_badge(RichCanvas& canvas, int x, int y)
 }
 
 // High-contrast Long-Press Settings overlay (320x240 CoreS3):
-//   Top:    4-step LED Brightness slider (0%=OFF, 33%=LOW, 67%=MID, 100%=HIGH -> PY32 0/29/58/88)
+//   Top:    4-step LED Brightness slider (OFF=0 / LOW=6 / MID=24 / HIGH=88 of 255)
 //   Middle: 6-theme Face Color picker (rounded swatches with mini-face bg+fg preview)
 //   Bottom: Prominent [ OK ] button (persists both to NVS & closes overlay)
+// Both rows are inset >=35 px from CoreS3 left/right bezels while touch hit-boxes span x=0..319.
 void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint8_t face_color_idx)
 {
     M5Canvas* sp = canvas.native_canvas();
     const std::uint8_t idx = beat_dance::led_brightness_step_index(pct);
     const std::uint8_t col_idx =
         (face_color_idx < avatar::kFaceColorThemeCount) ? face_color_idx : 0u;
-    static constexpr int kStopX[4] = {44, 121, 199, 276};
+    static constexpr int kStopX[4] = {54, 125, 195, 266};
     static constexpr const char* kStopLbl[4] = {"OFF", "LOW", "MID", "HIGH"};
     static constexpr std::uint8_t kStopPct[4] = {0u, 33u, 67u, 100u};
     constexpr int kTrackY = 58;
@@ -138,7 +139,7 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
         sp->setTextSize(1);
         sp->setTextDatum(lgfx::textdatum_t::middle_left);
         sp->setTextColor(muted, card_bg);
-        sp->drawString("LED BRIGHTNESS", 24, 24);
+        sp->drawString("LED BRIGHTNESS", 30, 24);
 
         char readout[24];
         if (idx == 0u) {
@@ -149,7 +150,7 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
         }
         sp->setTextDatum(lgfx::textdatum_t::middle_right);
         sp->setTextColor(accent_c, card_bg);
-        sp->drawString(readout, 296, 24);
+        sp->drawString(readout, 290, 24);
 
         // Horizontal slider track
         sp->fillRoundRect(kStopX[0] - 6, kTrackY - kTrackH / 2,
@@ -182,21 +183,21 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
         // Divider
         sp->drawFastHLine(24, 102, 272, divider);
 
-        // --- Section 2: FACE COLOR (6 themes) ---
+        // --- Section 2: FACE COLOR (6 themes, inset 35px from bezels) ---
         sp->setTextDatum(lgfx::textdatum_t::middle_left);
         sp->setTextColor(muted, card_bg);
-        sp->drawString("FACE COLOR", 24, 117);
+        sp->drawString("FACE COLOR", 30, 117);
 
         sp->setTextDatum(lgfx::textdatum_t::middle_right);
         sp->setTextColor(white, card_bg);
-        sp->drawString(avatar::face_color_theme(col_idx).label, 296, 117);
+        sp->drawString(avatar::face_color_theme(col_idx).label, 290, 117);
 
-        // 6 rounded tappable swatches (centers x = 42, 89, 136, 183, 230, 277; y = 152)
-        constexpr int kSwatchY = 152;
-        constexpr int kSwatchW = 38;
-        constexpr int kSwatchH = 38;
+        // 6 rounded tappable swatches (centers x = 52, 95, 138, 181, 224, 267; pitch 43; 35px bezel inset)
+        constexpr int kSwatchY = 150;
+        constexpr int kSwatchW = 34;
+        constexpr int kSwatchH = 36;
         for (std::uint8_t i = 0; i < avatar::kFaceColorThemeCount; ++i) {
-            const int cx = 42 + static_cast<int>(i) * 47;
+            const int cx = 52 + static_cast<int>(i) * 43;
             const int sx = cx - kSwatchW / 2;
             const int sy = kSwatchY - kSwatchH / 2;
             const auto& th = avatar::face_color_theme(i);
@@ -212,14 +213,14 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
             sp->drawRoundRect(sx, sy, kSwatchW, kSwatchH, 7, selected ? white : track_bd);
 
             // Mini face preview (two eyes + pill mouth in theme's fg color)
-            sp->fillCircle(cx - 7, kSwatchY - 4, 3, s_fg);
-            sp->fillCircle(cx + 7, kSwatchY - 4, 3, s_fg);
-            sp->fillRoundRect(cx - 7, kSwatchY + 5, 14, 4, 2, s_fg);
+            sp->fillCircle(cx - 6, kSwatchY - 4, 3, s_fg);
+            sp->fillCircle(cx + 6, kSwatchY - 4, 3, s_fg);
+            sp->fillRoundRect(cx - 6, kSwatchY + 5, 12, 4, 2, s_fg);
         }
 
         // --- Section 3: Prominent [ OK ] button ---
-        sp->fillRoundRect(96, 188, 128, 36, 9, ok_bg);
-        sp->drawRoundRect(96, 188, 128, 36, 9, white);
+        sp->fillRoundRect(88, 188, 144, 36, 9, ok_bg);
+        sp->drawRoundRect(88, 188, 144, 36, 9, white);
         sp->setFont(&fonts::Font4);
         sp->setTextDatum(lgfx::textdatum_t::middle_center);
         sp->setTextColor(ok_fg, ok_bg);

@@ -43,9 +43,10 @@ constexpr std::uint8_t kLedMaxGater   = 70u; // Gater strobe (1-2 channel colors
 constexpr std::uint16_t kMinSafeServoMs = 115u; // Soften dual-SCS0009 inrush overlap
 
 // 4 tap-friendly LED brightness stops: OFF(0%) / LOW(33%) / MID(67%) / HIGH(100%)
-// Strictly mapped within the 88/255 power-safe PY32 ceiling: 0 / 29 / 58 / 88.
+// Perceptual gamma curve strictly within the 88/255 power-safe PY32 ceiling:
+//   OFF = 0 (strictly 0x00), LOW = 6 (gentle nightlight), MID = 24 (comfortable), HIGH = 88 (max).
 constexpr std::uint8_t kLedStepPct[4]     = {0u, 33u, 67u, 100u};
-constexpr std::uint8_t kLedStepCeiling[4] = {0u, 29u, 58u, kLedMaxHit};
+constexpr std::uint8_t kLedStepCeiling[4] = {0u, 6u, 24u, kLedMaxHit};
 constexpr const char*  kLedStepLabel[4]   = {"OFF", "LOW", "MID", "HIGH"};
 
 std::uint8_t scale_led_brightness(std::uint8_t raw_br, std::uint8_t user_pct)
@@ -59,7 +60,10 @@ std::uint8_t scale_led_brightness(std::uint8_t raw_br, std::uint8_t user_pct)
         (static_cast<std::uint32_t>(capped) * static_cast<std::uint32_t>(step_ceil) +
          (kLedMaxHit / 2u)) /
         static_cast<std::uint32_t>(kLedMaxHit);
-    return static_cast<std::uint8_t>(std::clamp<std::uint32_t>(scaled, 4u, step_ceil));
+    // Floor active animations to >=5 (1-LSB on PY32 RGB565 R/B) so LOW=6 and MID=24
+    // decay tails stay vivid across all hues instead of dropping R/B to black.
+    const std::uint32_t min_floor = std::min<std::uint32_t>(5u, step_ceil);
+    return static_cast<std::uint8_t>(std::clamp<std::uint32_t>(scaled, min_floor, step_ceil));
 }
 
 struct RxEvent {
@@ -966,7 +970,7 @@ void beat_dance_task(void*)
             g_state->led.brightness_overlay_open.load(std::memory_order_relaxed);
         if (preview_open) {
             // Live PY32 12-LED preview while LED Brightness Slider overlay is open.
-            // Strictly capped at 0 / 29 / 58 / 88 out of 255 (never > 88/255).
+            // Perceptual ceiling: 0 / 6 / 24 / 88 out of 255 (never > 88/255).
             const std::uint8_t preview_br = led_brightness_step_ceiling(user_br_pct);
             if (preview_br == 0u) {
                 g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
@@ -974,7 +978,7 @@ void beat_dance_task(void*)
                 g_state->led.brightness.store(0u, std::memory_order_relaxed);
             } else {
                 g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
-                g_state->led.color.store(0x0040F0FFu, std::memory_order_relaxed);
+                g_state->led.color.store(0x0000F0FFu, std::memory_order_relaxed);
                 g_state->led.brightness.store(preview_br, std::memory_order_relaxed);
             }
         } else if (led_brightness_step_ceiling(user_br_pct) == 0u) {
