@@ -183,7 +183,7 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
         // Divider
         sp->drawFastHLine(24, 102, 272, divider);
 
-        // --- Section 2: FACE COLOR (6 themes, inset 35px from bezels) ---
+        // --- Section 2: FACE COLOR (5 themes, inset 45px from bezels) ---
         sp->setTextDatum(lgfx::textdatum_t::middle_left);
         sp->setTextColor(muted, card_bg);
         sp->drawString("FACE COLOR", 30, 117);
@@ -192,12 +192,12 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
         sp->setTextColor(white, card_bg);
         sp->drawString(avatar::face_color_theme(col_idx).label, 290, 117);
 
-        // 6 rounded tappable swatches (centers x = 52, 95, 138, 181, 224, 267; pitch 43; 35px bezel inset)
+        // 5 larger rounded swatches (38x38, centers x = 64, 112, 160, 208, 256; pitch 48; 45px bezel inset)
         constexpr int kSwatchY = 150;
-        constexpr int kSwatchW = 34;
-        constexpr int kSwatchH = 36;
+        constexpr int kSwatchW = 38;
+        constexpr int kSwatchH = 38;
         for (std::uint8_t i = 0; i < avatar::kFaceColorThemeCount; ++i) {
-            const int cx = 52 + static_cast<int>(i) * 43;
+            const int cx = 64 + static_cast<int>(i) * 48;
             const int sx = cx - kSwatchW / 2;
             const int sy = kSwatchY - kSwatchH / 2;
             const auto& th = avatar::face_color_theme(i);
@@ -213,9 +213,9 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
             sp->drawRoundRect(sx, sy, kSwatchW, kSwatchH, 7, selected ? white : track_bd);
 
             // Mini face preview (two eyes + pill mouth in theme's fg color)
-            sp->fillCircle(cx - 6, kSwatchY - 4, 3, s_fg);
-            sp->fillCircle(cx + 6, kSwatchY - 4, 3, s_fg);
-            sp->fillRoundRect(cx - 6, kSwatchY + 5, 12, 4, 2, s_fg);
+            sp->fillCircle(cx - 7, kSwatchY - 4, 3, s_fg);
+            sp->fillCircle(cx + 7, kSwatchY - 4, 3, s_fg);
+            sp->fillRoundRect(cx - 7, kSwatchY + 5, 14, 4, 2, s_fg);
         }
 
         // --- Section 3: Prominent [ OK ] button ---

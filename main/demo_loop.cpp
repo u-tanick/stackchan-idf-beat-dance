@@ -456,15 +456,14 @@ constexpr const char* kTag = "stackchan";
                     return 100u;               // HIGH (100%, ceil 88/255)
                 };
                 auto x_to_color_idx = [](int tx) -> std::uint8_t {
-                    // Visual 6 swatches inset at x = 52, 95, 138, 181, 224, 267 (pitch 43);
-                    // full-width contiguous Voronoi zones across x = 0..319:
-                    //   [0..73]->0, [74..116]->1, [117..159]->2, [160..202]->3, [203..245]->4, [246..319]->5
-                    if (tx < 74) return 0u;
-                    if (tx < 117) return 1u;
-                    if (tx < 160) return 2u;
-                    if (tx < 203) return 3u;
-                    if (tx < 246) return 4u;
-                    return 5u;
+                    // Visual 5 swatches inset 45px from bezels at x = 64, 112, 160, 208, 256 (pitch 48);
+                    // full-width 5-way Voronoi zones across x = 0..319:
+                    //   [0..87]->0, [88..135]->1, [136..183]->2, [184..231]->3, [232..319]->4
+                    if (tx < 88) return 0u;
+                    if (tx < 136) return 1u;
+                    if (tx < 184) return 2u;
+                    if (tx < 232) return 3u;
+                    return 4u;
                 };
 
                 if (slider_wait_release_after_open) {
