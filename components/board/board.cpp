@@ -60,19 +60,28 @@ public:
         nekomimi_.clear();
     }
 
+    void set_secondary_scale(std::uint8_t num, std::uint8_t den) noexcept override
+    {
+        sec_num_ = num;
+        sec_den_ = den;
+    }
+
     void fill(std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept override
     {
         py32_.fill(r, g, b);
-        nekomimi_.fill(r, g, b);
+        nekomimi_.fill(scale_secondary(r), scale_secondary(g), scale_secondary(b));
     }
 
     void set(std::size_t index, std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept override
     {
         py32_.set(index, r, g, b);
         if (nekomimi_.size() > 0 && py32_.size() > 0) {
-            nekomimi_.set(index, r, g, b);
+            const std::uint8_t nr = scale_secondary(r);
+            const std::uint8_t ng = scale_secondary(g);
+            const std::uint8_t nb = scale_secondary(b);
+            nekomimi_.set(index, nr, ng, nb);
             if (index + py32_.size() < nekomimi_.size()) {
-                nekomimi_.set(index + py32_.size(), r, g, b);
+                nekomimi_.set(index + py32_.size(), nr, ng, nb);
             }
         }
     }
@@ -93,10 +102,22 @@ public:
     std::size_t size() const noexcept override { return py32_.size(); }
 
 private:
+    std::uint8_t scale_secondary(std::uint8_t c) const noexcept
+    {
+        if (c == 0u || sec_num_ == 0u || sec_den_ == 0u) return 0u;
+        const std::uint16_t scaled =
+            (static_cast<std::uint16_t>(c) * static_cast<std::uint16_t>(sec_num_) +
+             static_cast<std::uint16_t>(sec_den_ / 2u)) /
+            static_cast<std::uint16_t>(sec_den_);
+        return static_cast<std::uint8_t>(scaled == 0u ? 1u : (scaled > 255u ? 255u : scaled));
+    }
+
     Py32LedStrip py32_;
     NekomimiLedStrip nekomimi_;
     bool py32_ok_ = false;
     bool nekomimi_ok_ = false;
+    std::uint8_t sec_num_ = 44u;
+    std::uint8_t sec_den_ = 88u;
 };
 } // namespace
 

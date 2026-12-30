@@ -283,9 +283,10 @@ extern "C" void app_main()
     // runtime tasks touch m5::In_I2C), scaled by persisted user LED brightness (0% = OFF).
     if (auto* strip = board.led_strip(); strip != nullptr) {
         const std::uint8_t saved_pct = stackchan::app::beat_dance::load_led_brightness_pct_nvs();
-        const std::uint8_t test_br =
-            static_cast<std::uint8_t>(std::min<std::uint8_t>(
-                80u, stackchan::app::beat_dance::led_brightness_step_ceiling(saved_pct)));
+        const std::uint8_t py32_ceil = stackchan::app::beat_dance::led_brightness_step_ceiling(saved_pct);
+        const std::uint8_t neko_ceil = stackchan::app::beat_dance::nekomimi_brightness_step_ceiling(saved_pct);
+        strip->set_secondary_scale(neko_ceil, py32_ceil);
+        const std::uint8_t test_br = static_cast<std::uint8_t>(std::min<std::uint8_t>(80u, py32_ceil));
         if (test_br == 0u) {
             strip->clear();
             const bool off_ok = strip->show().has_value();
@@ -300,8 +301,9 @@ extern "C" void app_main()
             vTaskDelay(pdMS_TO_TICKS(150));
             strip->clear();
             const bool off_ok = strip->show().has_value();
-            ESP_LOGI(kTag, "[SC:LED] boot self-test RED(150ms)->BLUE(150ms)->OFF br=%u/255 (r=%d b=%d off=%d)",
-                     static_cast<unsigned>(test_br), r_ok ? 1 : 0, b_ok ? 1 : 0, off_ok ? 1 : 0);
+            ESP_LOGI(kTag, "[SC:LED] boot self-test RED(150ms)->BLUE(150ms)->OFF py32=%u/255 neko=%u/255 (r=%d b=%d off=%d)",
+                     static_cast<unsigned>(test_br), static_cast<unsigned>(neko_ceil),
+                     r_ok ? 1 : 0, b_ok ? 1 : 0, off_ok ? 1 : 0);
         }
     }
     static stackchan::config::DeviceConfig cfg = stackchan::config::load();

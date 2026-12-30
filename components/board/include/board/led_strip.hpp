@@ -34,6 +34,11 @@ public:
     // Push the local frame buffer to the strip + latch.
     virtual tl::expected<void, Error> show() = 0;
 
+    // Optional secondary-strip brightness scale (num/den) for composite strips
+    // (e.g. DualM5LedStrip driving both diffused M5Base PY32 and naked bright
+    // GROVE GPIO9 NEKOMIMI WS2812s with independent balanced brightness curves).
+    virtual void set_secondary_scale(std::uint8_t /*num*/, std::uint8_t /*den*/) noexcept {}
+
     // Number of LEDs the driver owns. set()'s `index` must be < size().
     virtual std::size_t size() const noexcept = 0;
 };

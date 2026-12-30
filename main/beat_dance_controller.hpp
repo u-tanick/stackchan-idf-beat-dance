@@ -43,10 +43,13 @@ void set_gater_override(bool active, std::uint8_t intensity);
 std::uint8_t step_face_style(int delta);
 bool toggle_hands_enabled();
 
-// LED Brightness Slider (4 snap steps: 0%=OFF, 33%=LOW, 67%=MID, 100%=HIGH -> 0/29/58/88 of 255).
+// LED Brightness Slider (4 snap steps: 0%=OFF, 33%=LOW, 67%=MID, 100%=HIGH):
+//   M5Base PY32 12-LED (diffused):  0 / 20 / 48 / 88 of 255
+//   GROVE NEKOMIMI 18-LED (naked):  0 /  3 / 12 / 44 of 255
 std::uint8_t snap_led_brightness_pct(int pct);
 std::uint8_t led_brightness_step_index(std::uint8_t pct);
 std::uint8_t led_brightness_step_ceiling(std::uint8_t pct);
+std::uint8_t nekomimi_brightness_step_ceiling(std::uint8_t pct);
 const char* led_brightness_step_label(std::uint8_t pct);
 // Read persisted brightness pct (0/33/67/100; default 100) from NVS (internal-RAM task only).
 std::uint8_t load_led_brightness_pct_nvs();

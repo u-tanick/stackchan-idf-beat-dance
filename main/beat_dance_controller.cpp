@@ -43,11 +43,13 @@ constexpr std::uint8_t kLedMaxGater   = 70u; // Gater strobe (1-2 channel colors
 constexpr std::uint16_t kMinSafeServoMs = 115u; // Soften dual-SCS0009 inrush overlap
 
 // 4 tap-friendly LED brightness stops: OFF(0%) / LOW(33%) / MID(67%) / HIGH(100%)
-// Perceptual gamma curve strictly within the 88/255 power-safe PY32 ceiling:
-//   OFF = 0 (strictly 0x00), LOW = 6 (gentle nightlight), MID = 24 (comfortable), HIGH = 88 (max).
-constexpr std::uint8_t kLedStepPct[4]     = {0u, 33u, 67u, 100u};
-constexpr std::uint8_t kLedStepCeiling[4] = {0u, 6u, 24u, kLedMaxHit};
-constexpr const char*  kLedStepLabel[4]   = {"OFF", "LOW", "MID", "HIGH"};
+// Independent hardware-balanced ceilings:
+//   - M5Base PY32 12-LED (diffused base, RGB565):   OFF=0, LOW=20, MID=48, HIGH=88 (/255)
+//   - GROVE NEKOMIMI 18-LED (GPIO9 RMT, naked 24b): OFF=0, LOW= 3, MID=12, HIGH=44 (/255)
+constexpr std::uint8_t kLedStepPct[4]          = {0u, 33u, 67u, 100u};
+constexpr std::uint8_t kLedStepCeiling[4]      = {0u, 20u, 48u, kLedMaxHit};
+constexpr std::uint8_t kNekomimiStepCeiling[4] = {0u,  3u, 12u, 44u};
+constexpr const char*  kLedStepLabel[4]        = {"OFF", "LOW", "MID", "HIGH"};
 
 std::uint8_t scale_led_brightness(std::uint8_t raw_br, std::uint8_t user_pct)
 {
@@ -60,9 +62,9 @@ std::uint8_t scale_led_brightness(std::uint8_t raw_br, std::uint8_t user_pct)
         (static_cast<std::uint32_t>(capped) * static_cast<std::uint32_t>(step_ceil) +
          (kLedMaxHit / 2u)) /
         static_cast<std::uint32_t>(kLedMaxHit);
-    // Floor active animations to >=5 (1-LSB on PY32 RGB565 R/B) so LOW=6 and MID=24
-    // decay tails stay vivid across all hues instead of dropping R/B to black.
-    const std::uint32_t min_floor = std::min<std::uint32_t>(5u, step_ceil);
+    // Floor active animations to >=8 (1-LSB on PY32 RGB565 R/B) so LOW=20 and MID=48
+    // stay vivid across all hues on PY32 while NEKOMIMI scales smoothly down to >=1.
+    const std::uint32_t min_floor = std::min<std::uint32_t>(8u, step_ceil);
     return static_cast<std::uint8_t>(std::clamp<std::uint32_t>(scaled, min_floor, step_ceil));
 }
 
@@ -969,8 +971,8 @@ void beat_dance_task(void*)
         const bool preview_open =
             g_state->led.brightness_overlay_open.load(std::memory_order_relaxed);
         if (preview_open) {
-            // Live PY32 12-LED preview while LED Brightness Slider overlay is open.
-            // Perceptual ceiling: 0 / 6 / 24 / 88 out of 255 (never > 88/255).
+            // Live preview on BOTH M5Base PY32 (0/20/48/88) and GROVE NEKOMIMI (0/3/12/44)
+            // while the Settings overlay is open (led_task applies NEKOMIMI secondary scale).
             const std::uint8_t preview_br = led_brightness_step_ceiling(user_br_pct);
             if (preview_br == 0u) {
                 g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
@@ -1159,11 +1161,12 @@ void load_face_prefs_nvs()
              static_cast<unsigned>(color_idx),
              avatar::face_color_theme(color_idx).label,
              hands ? 1u : 0u);
-    ESP_LOGI(kTag, "[SC:LED] loaded NVS led_br_step=%u (%s %u%%, ceiling=%u/255)",
+    ESP_LOGI(kTag, "[SC:LED] loaded NVS led_br_step=%u (%s %u%%, py32=%u/255 neko=%u/255)",
              static_cast<unsigned>(led_step),
              kLedStepLabel[led_step],
              static_cast<unsigned>(led_br_pct),
-             static_cast<unsigned>(kLedStepCeiling[led_step]));
+             static_cast<unsigned>(kLedStepCeiling[led_step]),
+             static_cast<unsigned>(kNekomimiStepCeiling[led_step]));
 }
 
 void save_face_pref_u8_nvs(const char* key, std::uint8_t val)
@@ -1314,6 +1317,11 @@ std::uint8_t led_brightness_step_ceiling(std::uint8_t pct)
     return kLedStepCeiling[led_brightness_step_index(pct)];
 }
 
+std::uint8_t nekomimi_brightness_step_ceiling(std::uint8_t pct)
+{
+    return kNekomimiStepCeiling[led_brightness_step_index(pct)];
+}
+
 const char* led_brightness_step_label(std::uint8_t pct)
 {
     return kLedStepLabel[led_brightness_step_index(pct)];
@@ -1365,11 +1373,12 @@ std::uint8_t commit_led_brightness_overlay()
     const std::uint8_t step = led_brightness_step_index(pct);
     save_face_pref_u8_nvs(kNvsKeyLedBrStep, step);
     save_face_pref_u8_nvs(kNvsKeyFaceColor, color_idx);
-    ESP_LOGI(kTag, "[SC:SETTINGS] saved NVS led_br_step=%u (%s %u%%, ceil=%u/255) face_color=%u (%s)",
+    ESP_LOGI(kTag, "[SC:SETTINGS] saved NVS led_br_step=%u (%s %u%%, py32=%u/255 neko=%u/255) face_color=%u (%s)",
              static_cast<unsigned>(step),
              kLedStepLabel[step],
              static_cast<unsigned>(pct),
              static_cast<unsigned>(kLedStepCeiling[step]),
+             static_cast<unsigned>(kNekomimiStepCeiling[step]),
              static_cast<unsigned>(color_idx),
              avatar::face_color_theme(color_idx).label);
     return pct;

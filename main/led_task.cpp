@@ -3,6 +3,7 @@
 
 #include <config_service/task_stack.hpp>
 #include "led_task.hpp"
+#include "beat_dance_controller.hpp"
 
 #include <array>
 #include <cmath>
@@ -151,6 +152,12 @@ void led_task_entry(void* arg)
         }
 
         const float t = now_ms() / 1000.0f;
+
+        // Balance secondary GROVE NEKOMIMI WS2812 strip (0/3/12/44) independently from
+        // the diffused M5Base PY32 12-LED bar (0/20/48/88) on every frame & live preview.
+        const std::uint8_t user_br_pct = state.led.user_brightness_pct.load(std::memory_order_relaxed);
+        strip.set_secondary_scale(beat_dance::nekomimi_brightness_step_ceiling(user_br_pct),
+                                  beat_dance::led_brightness_step_ceiling(user_br_pct));
 
         switch (mode) {
         case kModeSolid: {
