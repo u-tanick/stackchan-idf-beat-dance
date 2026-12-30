@@ -50,6 +50,9 @@ tl::expected<void, esp_err_t> start(const ReceiverConfig& cfg, PoseHandler on_po
 // BeatHandler コールバックを後から設定・更新する
 void set_beat_handler(BeatHandler on_beat);
 
+// Step 6: Update optional metadata (face style & color) included in SCAN_ANNOUNCE replies.
+void set_announce_meta(std::uint8_t face_style, std::uint8_t face_color);
+
 struct SenderConfig {
     std::uint8_t channel = 1;    // 1..13 (受信側と一致必須)
     std::uint8_t target_id = 0;  // 宛先 receiver id (0 = broadcast, 全受信機がミラー)

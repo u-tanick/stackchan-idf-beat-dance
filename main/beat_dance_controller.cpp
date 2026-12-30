@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "beat_dance_controller.hpp"
+#include "espnow_remote/espnow_remote.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -1155,6 +1156,7 @@ void load_face_prefs_nvs()
         g_state->face.hands_enabled.store(hands, std::memory_order_relaxed);
         g_state->led.user_brightness_pct.store(led_br_pct, std::memory_order_relaxed);
     }
+    stackchan::espnow::set_announce_meta(style, color_idx);
     ESP_LOGI(kTag, "[SC:FACE] loaded NVS face_style=%u (%s) face_color=%u (%s) hands_enabled=%u",
              static_cast<unsigned>(style),
              avatar::face_style_label(static_cast<avatar::FaceStyle>(style)),
@@ -1275,6 +1277,8 @@ std::uint8_t step_face_style(int delta)
     if (g_state) {
         g_state->face.face_style.store(next_u8, std::memory_order_relaxed);
         g_state->set_hud_toast(avatar::face_style_label(style), /*hold_ms=*/1500);
+        stackchan::espnow::set_announce_meta(
+            next_u8, g_state->face.face_color_idx.load(std::memory_order_relaxed));
     }
     save_face_pref_u8_nvs(kNvsKeyFaceStyle, next_u8);
     ESP_LOGI(kTag, "[SC:FACE] face_style switched -> %u (%s)",
@@ -1369,6 +1373,8 @@ std::uint8_t commit_led_brightness_overlay()
         g_state->led.user_brightness_pct.store(pct, std::memory_order_relaxed);
         g_state->face.face_color_idx.store(color_idx, std::memory_order_relaxed);
         g_state->led.brightness_overlay_open.store(false, std::memory_order_release);
+        stackchan::espnow::set_announce_meta(
+            g_state->face.face_style.load(std::memory_order_relaxed), color_idx);
     }
     const std::uint8_t step = led_brightness_step_index(pct);
     save_face_pref_u8_nvs(kNvsKeyLedBrStep, step);

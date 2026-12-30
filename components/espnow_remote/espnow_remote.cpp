@@ -4,7 +4,9 @@
 #include "espnow_remote/espnow_remote.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include <esp_event.h>
@@ -33,7 +35,33 @@ bool g_sender_ready = false;
 bool g_transport_up = false;
 int g_transport_channel = 0;
 
+std::uint8_t g_self_mac[6] = {};
+char g_self_label[4] = {'0', '0', '0', '0'};
+std::atomic<std::uint32_t> g_pending_scan_nonce{0};
+std::atomic<std::uint8_t> g_announce_face_style{0};
+std::atomic<std::uint8_t> g_announce_face_color{0};
+esp_timer_handle_t g_announce_timer = nullptr;
+
 static const uint8_t s_broadcast_mac[ESP_NOW_ETH_ALEN] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+void on_announce_timer_cb(void*)
+{
+    if (!g_transport_up) return;
+    beat_disco_packet_t resp = {};
+    resp.magic[0] = BEAT_DISCO_MAGIC_0;
+    resp.magic[1] = BEAT_DISCO_MAGIC_1;
+    resp.type = BEAT_DISCO_SCAN_ANNOUNCE;
+    resp.version = BEAT_DISCO_VERSION;
+    resp.scan_nonce = g_pending_scan_nonce.load(std::memory_order_relaxed);
+    std::memcpy(resp.mac, g_self_mac, sizeof(resp.mac));
+    std::memcpy(resp.label, g_self_label, sizeof(resp.label));
+    resp.face_style = g_announce_face_style.load(std::memory_order_relaxed);
+    resp.face_color = g_announce_face_color.load(std::memory_order_relaxed);
+
+    const esp_err_t e = esp_now_send(s_broadcast_mac, reinterpret_cast<const uint8_t*>(&resp), sizeof(resp));
+    ESP_LOGI(kTag, "[SC:DISCO] sent SCAN_ANNOUNCE SC-%.4s nonce=0x%08lx err=%s",
+             g_self_label, static_cast<unsigned long>(resp.scan_nonce), esp_err_to_name(e));
+}
 
 // ネイティブ ESP-NOW 受信コールバック (ESP-IDF 5.0+)
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 1)
@@ -69,6 +97,24 @@ void on_native_recv(const uint8_t* addr, const uint8_t* data, int size)
 
         if (match && g_beat_handler) {
             g_beat_handler(pkt, rssi);
+        }
+        return;
+    }
+
+    // 1b. Step 6 Discovery パケット (20バイト固定, magic 0xBD, 0xD1)
+    //     Must be checked BEFORE the 8-byte Pose fallback below.
+    if (size == sizeof(beat_disco_packet_t) && data[0] == BEAT_DISCO_MAGIC_0 && data[1] == BEAT_DISCO_MAGIC_1) {
+        beat_disco_packet_t disco;
+        std::memcpy(&disco, data, sizeof(disco));
+        if (disco.type == BEAT_DISCO_SCAN_REQ && g_announce_timer != nullptr) {
+            g_pending_scan_nonce.store(disco.scan_nonce, std::memory_order_relaxed);
+            // Non-blocking MAC-seeded jitter (15..120ms) to avoid multi-unit RF collision
+            const std::uint32_t seed = (static_cast<std::uint32_t>(g_self_mac[4]) * 31u)
+                                     + (static_cast<std::uint32_t>(g_self_mac[5]) * 17u)
+                                     + static_cast<std::uint32_t>(esp_timer_get_time() & 0x3Fu);
+            const std::uint32_t jitter_ms = 15u + (seed % 106u);
+            (void)esp_timer_stop(g_announce_timer);
+            (void)esp_timer_start_once(g_announce_timer, static_cast<std::uint64_t>(jitter_ms) * 1000ULL);
         }
         return;
     }
@@ -154,6 +200,23 @@ tl::expected<void, esp_err_t> ensure_transport(int ch)
         ESP_LOGW(kTag, "esp_now_add_peer broadcast failed: %s", esp_err_to_name(e));
     }
 
+    // Step 6: Cache Wi-Fi STA MAC & 4-char uppercase suffix + create one-shot announce timer
+    esp_read_mac(g_self_mac, ESP_MAC_WIFI_STA);
+    char lbl[8] = {};
+    std::snprintf(lbl, sizeof(lbl), "%02X%02X", g_self_mac[4], g_self_mac[5]);
+    std::memcpy(g_self_label, lbl, 4);
+    if (!g_announce_timer) {
+        esp_timer_create_args_t targs = {};
+        targs.callback = &on_announce_timer_cb;
+        targs.arg = nullptr;
+        targs.dispatch_method = ESP_TIMER_TASK;
+        targs.name = "sc_disco";
+        esp_err_t te = esp_timer_create(&targs, &g_announce_timer);
+        if (te != ESP_OK) {
+            ESP_LOGW(kTag, "esp_timer_create(sc_disco) failed: %s", esp_err_to_name(te));
+        }
+    }
+
     g_transport_up = true;
     g_transport_channel = ch;
     return {};
@@ -180,6 +243,12 @@ tl::expected<void, esp_err_t> start(const ReceiverConfig& cfg, PoseHandler on_po
 void set_beat_handler(BeatHandler on_beat)
 {
     g_beat_handler = std::move(on_beat);
+}
+
+void set_announce_meta(std::uint8_t face_style, std::uint8_t face_color)
+{
+    g_announce_face_style.store(face_style, std::memory_order_relaxed);
+    g_announce_face_color.store(face_color, std::memory_order_relaxed);
 }
 
 tl::expected<void, esp_err_t> start_sender(const SenderConfig& cfg)
