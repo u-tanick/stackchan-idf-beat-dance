@@ -534,25 +534,34 @@ constexpr const char* kTag = "stackchan";
                             }
                         } else if (ty >= 103 && ty <= 184) {
                             // Centered [ < ] PREVIEW [ > ] Face Color picker:
-                            //   x < 120  -> PREVIOUS color (wraps 0 -> 5)
-                            //   x >= 120 -> NEXT color     (wraps 5 -> 0)
-                            // Single-tap edge trigger + 160 ms debounce so 1 tap = 1 step.
-                            zone = (tx < 120) ? "COLOR_PREV" : "COLOR_NEXT";
+                            //   x < 130          -> PREVIOUS color (wraps 0 -> 5)
+                            //   130 <= x <= 190  -> neutral preview buffer (no step!)
+                            //   x > 190          -> NEXT color     (wraps 5 -> 0)
+                            // Press-down edge ONLY (never release-edge) + 160 ms debounce so
+                            // finger roll on lift-off can never cause an accidental step.
                             slider_dragging = false;
                             slider_ok_armed = false;
-                            if (!color_tap_locked && (now_ms - last_color_step_ms) >= 160u) {
+                            if (tx < 130) {
+                                zone = "COLOR_PREV";
+                            } else if (tx > 190) {
+                                zone = "COLOR_NEXT";
+                            } else {
+                                zone = "COLOR_NEUTRAL";
+                            }
+                            if (ov_pressed && !color_tap_locked && (tx < 130 || tx > 190) &&
+                                (now_ms - last_color_step_ms) >= 160u) {
                                 const std::uint8_t prev_col =
                                     g_state->face.face_color_idx.load(std::memory_order_relaxed);
                                 const std::uint8_t cnt = avatar::kFaceColorThemeCount;
                                 const std::uint8_t cur = (prev_col < cnt) ? prev_col : 0u;
                                 const std::uint8_t next_col =
-                                    (tx < 120)
+                                    (tx < 130)
                                         ? static_cast<std::uint8_t>((cur + cnt - 1u) % cnt)
                                         : static_cast<std::uint8_t>((cur + 1u) % cnt);
                                 app::beat_dance::set_face_color_preview_idx(next_col);
                                 last_color_step_ms = now_ms;
                                 ESP_LOGI(kTag, "[SC:FACE] color %s -> %u/%u (%s)",
-                                         (tx < 120) ? "prev" : "next",
+                                         (tx < 130) ? "prev" : "next",
                                          static_cast<unsigned>(next_col + 1u),
                                          static_cast<unsigned>(cnt),
                                          avatar::face_color_theme(next_col).label);
