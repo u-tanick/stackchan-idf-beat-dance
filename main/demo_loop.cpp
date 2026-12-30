@@ -418,6 +418,7 @@ constexpr const char* kTag = "stackchan";
             static bool slider_dragging = false;
             static bool color_dragging = false;
             static bool slider_ok_armed = false;
+            static bool overlay_prev_pressed = false;
 
             const bool overlay_up = app::screens::overlay_active();
             const bool led_slider_up =
@@ -426,6 +427,10 @@ constexpr const char* kTag = "stackchan";
                 beat_touch_active = false;
                 beat_touch_swiped = false;
                 beat_touch_long_fired = false;
+                slider_dragging = false;
+                color_dragging = false;
+                slider_ok_armed = false;
+                overlay_prev_pressed = false;
                 if (led_slider_up) {
                     g_state->led.brightness_overlay_open.store(false, std::memory_order_release);
                 }
@@ -466,16 +471,62 @@ constexpr const char* kTag = "stackchan";
                     return 4u;
                 };
 
+                // Unified press sampler: prefer live raw M5.Touch coordinate (bypasses
+                // Touch_Class's +-8px _flickThresh freeze), AND fall back to direct FT6336U
+                // I2C poll on CoreS3/StackChan so a missed AW9523 GPIO21 INT edge or
+                // Touch_FT5x06 2-read memcmp retry can NEVER silently drop a tap.
+                bool ov_pressed = td.isPressed();
+                int ov_tx = td.x;
+                int ov_ty = td.y;
+                const char* ov_src = "M5";
+                if (ov_pressed && M5.Touch.getCount() > 0) {
+                    m5gfx::touch_point_t pt = M5.Touch.getTouchPointRaw(0);
+                    M5.Display.convertRawXY(&pt, 1);
+                    ov_tx = pt.x;
+                    ov_ty = pt.y;
+                } else if (!ov_pressed) {
+                    const auto m5b = M5.getBoard();
+                    if (m5b == m5::board_t::board_M5StackCoreS3 ||
+                        m5b == m5::board_t::board_M5StackCoreS3SE ||
+                        m5b == m5::board_t::board_M5StackChan) {
+                        std::uint8_t ft_buf[5] = {};
+                        if (m5::In_I2C.readRegister(0x38, 0x02, ft_buf, sizeof(ft_buf), 100'000)) {
+                            const std::uint8_t pts = ft_buf[0] & 0x0Fu;
+                            const std::uint8_t ev = (ft_buf[1] >> 6) & 0x03u;
+                            if (pts >= 1u && pts <= 2u && (ev == 0u || ev == 2u)) {
+                                m5gfx::touch_point_t pt{};
+                                pt.x = static_cast<std::int16_t>(((ft_buf[1] & 0x0Fu) << 8) | ft_buf[2]);
+                                pt.y = static_cast<std::int16_t>(((ft_buf[3] & 0x0Fu) << 8) | ft_buf[4]);
+                                pt.size = 1;
+                                pt.id = (ft_buf[3] >> 4) & 0x0Fu;
+                                M5.Display.convertRawXY(&pt, 1);
+                                ov_pressed = true;
+                                ov_tx = pt.x;
+                                ov_ty = pt.y;
+                                ov_src = "FT";
+                            }
+                        }
+                    }
+                }
+                const bool ov_press_edge = ov_pressed && (!overlay_prev_pressed || td.wasPressed());
+                const bool ov_release_tap =
+                    !ov_pressed && td.wasReleased() &&
+                    !slider_dragging && !color_dragging && !slider_ok_armed &&
+                    (td.x != 0 || td.y != 0);
+
                 if (slider_wait_release_after_open) {
-                    if (!td.isPressed()) {
+                    if (!ov_pressed) {
                         slider_wait_release_after_open = false;
                     }
                 } else {
-                    if (td.wasPressed() || (!slider_dragging && !color_dragging && !slider_ok_armed && td.isPressed())) {
-                        const int tx = std::clamp<int>(td.x, 0, 319);
-                        const int ty = td.y;
-                        if (ty >= 14 && ty <= 102) {
-                            slider_dragging = true;
+                    if (ov_press_edge || ov_release_tap ||
+                        (!slider_dragging && !color_dragging && !slider_ok_armed && ov_pressed)) {
+                        const int tx = std::clamp<int>(ov_tx, 0, 319);
+                        const int ty = std::clamp<int>(ov_ty, 0, 239);
+                        const char* zone = "NONE";
+                        if (ty <= 102) {
+                            zone = "LED";
+                            slider_dragging = ov_pressed;
                             color_dragging = false;
                             slider_ok_armed = false;
                             const std::uint8_t next_pct = snap_x_to_pct(tx);
@@ -489,9 +540,10 @@ constexpr const char* kTag = "stackchan";
                                          static_cast<unsigned>(
                                              app::beat_dance::led_brightness_step_ceiling(next_pct)));
                             }
-                        } else if (ty >= 103 && ty <= 182) {
+                        } else if (ty >= 103 && ty <= 184) {
+                            zone = "COLOR";
                             slider_dragging = false;
-                            color_dragging = true;
+                            color_dragging = ov_pressed;
                             slider_ok_armed = false;
                             const std::uint8_t next_col = x_to_color_idx(tx);
                             const std::uint8_t prev_col =
@@ -501,15 +553,32 @@ constexpr const char* kTag = "stackchan";
                                 ESP_LOGI(kTag, "[SC:FACE] color theme -> %u",
                                          static_cast<unsigned>(next_col));
                             }
-                        } else if (ty >= 183 && ty <= 239 && tx >= 56 && tx <= 264) {
-                            slider_ok_armed = true;
+                        } else if (ty >= 185 && tx >= 40 && tx <= 280) {
+                            zone = "OK";
+                            if (ov_release_tap) {
+                                app::beat_dance::commit_led_brightness_overlay();
+                            } else {
+                                slider_ok_armed = true;
+                            }
                             slider_dragging = false;
                             color_dragging = false;
                         }
+                        if (ov_press_edge || ov_release_tap) {
+                            ESP_LOGI(kTag,
+                                     "[SC:OVERLAY_TOUCH] src=%s x=%d y=%d st=0x%02x cnt=%u gpio21=%d -> zone=%s col=%u led=%u%%",
+                                     ov_release_tap ? "REL" : ov_src, tx, ty,
+                                     static_cast<unsigned>(td.state),
+                                     static_cast<unsigned>(M5.Touch.getCount()),
+                                     gpio_get_level(GPIO_NUM_21), zone,
+                                     static_cast<unsigned>(
+                                         g_state->face.face_color_idx.load(std::memory_order_relaxed)),
+                                     static_cast<unsigned>(
+                                         g_state->led.user_brightness_pct.load(std::memory_order_relaxed)));
+                        }
                     }
 
-                    if (slider_dragging && td.isPressed()) {
-                        const int tx = std::clamp<int>(td.x, 0, 319);
+                    if (slider_dragging && ov_pressed) {
+                        const int tx = std::clamp<int>(ov_tx, 0, 319);
                         const std::uint8_t next_pct = snap_x_to_pct(tx);
                         const std::uint8_t prev_pct =
                             g_state->led.user_brightness_pct.load(std::memory_order_relaxed);
@@ -521,8 +590,8 @@ constexpr const char* kTag = "stackchan";
                                      static_cast<unsigned>(
                                          app::beat_dance::led_brightness_step_ceiling(next_pct)));
                         }
-                    } else if (color_dragging && td.isPressed()) {
-                        const int tx = std::clamp<int>(td.x, 0, 319);
+                    } else if (color_dragging && ov_pressed) {
+                        const int tx = std::clamp<int>(ov_tx, 0, 319);
                         const std::uint8_t next_col = x_to_color_idx(tx);
                         const std::uint8_t prev_col =
                             g_state->face.face_color_idx.load(std::memory_order_relaxed);
@@ -533,7 +602,7 @@ constexpr const char* kTag = "stackchan";
                         }
                     }
 
-                    if (td.wasReleased() || !td.isPressed()) {
+                    if (!ov_pressed) {
                         if (slider_ok_armed) {
                             const bool in_ok =
                                 (!td.wasReleased()) ||
@@ -548,6 +617,7 @@ constexpr const char* kTag = "stackchan";
                         slider_ok_armed = false;
                     }
                 }
+                overlay_prev_pressed = ov_pressed;
             } else if (external_servo_control && !overlay_up) {
                 // Press start: catch both wasPressed() edge and any missed-edge isPressed()
                 if (td.wasPressed() || (!beat_touch_active && td.isPressed())) {
@@ -596,7 +666,9 @@ constexpr const char* kTag = "stackchan";
                             beat_touch_long_fired = true;
                             slider_wait_release_after_open = true;
                             slider_dragging = false;
+                            color_dragging = false;
                             slider_ok_armed = false;
+                            overlay_prev_pressed = true;
                             g_state->led.brightness_overlay_open.store(true, std::memory_order_release);
                             ESP_LOGI(kTag, "[SC:TOUCH] long_press (%lums) x=%d y=%d -> open LED brightness slider",
                                      static_cast<unsigned long>(now_ms - beat_touch_press_ms),

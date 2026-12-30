@@ -189,7 +189,7 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
         sp->drawString("FACE COLOR", 30, 117);
 
         sp->setTextDatum(lgfx::textdatum_t::middle_right);
-        sp->setTextColor(white, card_bg);
+        sp->setTextColor(ok_bg, card_bg);
         sp->drawString(avatar::face_color_theme(col_idx).label, 290, 117);
 
         // 5 larger rounded swatches (38x38, centers x = 64, 112, 160, 208, 256; pitch 48; 45px bezel inset)
@@ -206,11 +206,13 @@ void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint
             const bool selected = (i == col_idx);
 
             if (selected) {
+                sp->drawRoundRect(sx - 4, sy - 4, kSwatchW + 8, kSwatchH + 8, 10, ok_bg);
                 sp->drawRoundRect(sx - 3, sy - 3, kSwatchW + 6, kSwatchH + 6, 9, ok_bg);
                 sp->drawRoundRect(sx - 2, sy - 2, kSwatchW + 4, kSwatchH + 4, 8, ok_bg);
             }
             sp->fillRoundRect(sx, sy, kSwatchW, kSwatchH, 7, s_bg);
-            sp->drawRoundRect(sx, sy, kSwatchW, kSwatchH, 7, selected ? white : track_bd);
+            sp->drawRoundRect(sx, sy, kSwatchW, kSwatchH, 7,
+                              selected ? white : ((i == 0u) ? muted : track_bd));
 
             // Mini face preview (two eyes + pill mouth in theme's fg color)
             sp->fillCircle(cx - 7, kSwatchY - 4, 3, s_fg);
