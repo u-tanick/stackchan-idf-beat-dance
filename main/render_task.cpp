@@ -18,6 +18,7 @@
 #include "avatar/canvas.hpp"
 #include "avatar/canvas_m5gfx.hpp"
 #include "avatar/telepresence_face.hpp"
+#include "beat_dance_controller.hpp"
 #include "face_config.hpp"
 #include "screens.hpp"
 
@@ -92,6 +93,149 @@ void draw_mute_badge(RichCanvas& canvas, int x, int y)
     canvas.fillTriangle(x + 20, y + 1, x + 24, y + 1, x + 32, y + 15, red);
     canvas.fillTriangle(x + 20, y + 1, x + 28, y + 15, x + 32, y + 15, red);
     canvas.end_group();
+}
+
+// High-contrast Long-Press Settings overlay (320x240 CoreS3):
+//   Top:    4-step LED Brightness slider (0%=OFF, 33%=LOW, 67%=MID, 100%=HIGH -> PY32 0/29/58/88)
+//   Middle: 6-theme Face Color picker (rounded swatches with mini-face bg+fg preview)
+//   Bottom: Prominent [ OK ] button (persists both to NVS & closes overlay)
+void draw_led_brightness_overlay(RichCanvas& canvas, std::uint8_t pct, std::uint8_t face_color_idx)
+{
+    M5Canvas* sp = canvas.native_canvas();
+    const std::uint8_t idx = beat_dance::led_brightness_step_index(pct);
+    const std::uint8_t col_idx =
+        (face_color_idx < avatar::kFaceColorThemeCount) ? face_color_idx : 0u;
+    static constexpr int kStopX[4] = {44, 121, 199, 276};
+    static constexpr const char* kStopLbl[4] = {"OFF", "LOW", "MID", "HIGH"};
+    static constexpr std::uint8_t kStopPct[4] = {0u, 33u, 67u, 100u};
+    constexpr int kTrackY = 58;
+    constexpr int kTrackH = 10;
+
+    const std::uint16_t bg_outer = canvas.color565(6, 10, 18);
+    const std::uint16_t card_bg  = canvas.color565(17, 24, 39);
+    const std::uint16_t divider  = canvas.color565(30, 41, 59);
+    const std::uint16_t border_c = (idx == 0u) ? canvas.color565(100, 116, 139)
+                                               : canvas.color565(34, 211, 238);
+    const std::uint16_t accent_c = (idx == 0u) ? canvas.color565(148, 163, 184)
+                                 : (idx == 3u) ? canvas.color565(56, 255, 104)
+                                               : canvas.color565(34, 211, 238);
+    const std::uint16_t track_bg = canvas.color565(30, 41, 59);
+    const std::uint16_t track_bd = canvas.color565(71, 85, 105);
+    const std::uint16_t white    = canvas.color565(248, 250, 252);
+    const std::uint16_t muted    = canvas.color565(148, 163, 184);
+    const std::uint16_t ok_bg    = canvas.color565(56, 255, 104);
+    const std::uint16_t ok_fg    = canvas.color565(11, 15, 26);
+
+    if (sp != nullptr) {
+        sp->fillScreen(bg_outer);
+        // Main dark card
+        sp->fillRoundRect(10, 6, 300, 228, 12, card_bg);
+        sp->drawRoundRect(10, 6, 300, 228, 12, border_c);
+        sp->drawRoundRect(11, 7, 298, 226, 11, border_c);
+
+        // --- Section 1: LED BRIGHTNESS ---
+        sp->setFont(&fonts::Font2);
+        sp->setTextSize(1);
+        sp->setTextDatum(lgfx::textdatum_t::middle_left);
+        sp->setTextColor(muted, card_bg);
+        sp->drawString("LED BRIGHTNESS", 24, 24);
+
+        char readout[24];
+        if (idx == 0u) {
+            std::snprintf(readout, sizeof(readout), "OFF (0%%)");
+        } else {
+            std::snprintf(readout, sizeof(readout), "%s %u%%",
+                          kStopLbl[idx], static_cast<unsigned>(kStopPct[idx]));
+        }
+        sp->setTextDatum(lgfx::textdatum_t::middle_right);
+        sp->setTextColor(accent_c, card_bg);
+        sp->drawString(readout, 296, 24);
+
+        // Horizontal slider track
+        sp->fillRoundRect(kStopX[0] - 6, kTrackY - kTrackH / 2,
+                          (kStopX[3] - kStopX[0]) + 12, kTrackH, 5, track_bg);
+        sp->drawRoundRect(kStopX[0] - 6, kTrackY - kTrackH / 2,
+                          (kStopX[3] - kStopX[0]) + 12, kTrackH, 5, track_bd);
+
+        const int thumb_x = kStopX[idx];
+        if (idx > 0u) {
+            sp->fillRoundRect(kStopX[0] - 5, kTrackY - kTrackH / 2 + 1,
+                              (thumb_x - kStopX[0]) + 10, kTrackH - 2, 4, accent_c);
+        }
+
+        // 4 tick stops + labels
+        sp->setTextDatum(lgfx::textdatum_t::middle_center);
+        for (int i = 0; i < 4; ++i) {
+            const bool passed = (i <= static_cast<int>(idx));
+            const bool selected = (i == static_cast<int>(idx));
+            sp->fillCircle(kStopX[i], kTrackY, 6, passed ? accent_c : track_bg);
+            sp->drawCircle(kStopX[i], kTrackY, 6, passed ? white : track_bd);
+            sp->setTextColor(selected ? accent_c : muted, card_bg);
+            sp->drawString(kStopLbl[i], kStopX[i], 84);
+        }
+
+        // Draggable circular thumb
+        sp->fillCircle(thumb_x, kTrackY, 13, accent_c);
+        sp->fillCircle(thumb_x, kTrackY, 9, white);
+        sp->fillCircle(thumb_x, kTrackY, 4, (idx == 0u) ? track_bd : accent_c);
+
+        // Divider
+        sp->drawFastHLine(24, 102, 272, divider);
+
+        // --- Section 2: FACE COLOR (6 themes) ---
+        sp->setTextDatum(lgfx::textdatum_t::middle_left);
+        sp->setTextColor(muted, card_bg);
+        sp->drawString("FACE COLOR", 24, 117);
+
+        sp->setTextDatum(lgfx::textdatum_t::middle_right);
+        sp->setTextColor(white, card_bg);
+        sp->drawString(avatar::face_color_theme(col_idx).label, 296, 117);
+
+        // 6 rounded tappable swatches (centers x = 42, 89, 136, 183, 230, 277; y = 152)
+        constexpr int kSwatchY = 152;
+        constexpr int kSwatchW = 38;
+        constexpr int kSwatchH = 38;
+        for (std::uint8_t i = 0; i < avatar::kFaceColorThemeCount; ++i) {
+            const int cx = 42 + static_cast<int>(i) * 47;
+            const int sx = cx - kSwatchW / 2;
+            const int sy = kSwatchY - kSwatchH / 2;
+            const auto& th = avatar::face_color_theme(i);
+            const std::uint16_t s_bg = sp->color565(th.bg_r, th.bg_g, th.bg_b);
+            const std::uint16_t s_fg = sp->color565(th.fg_r, th.fg_g, th.fg_b);
+            const bool selected = (i == col_idx);
+
+            if (selected) {
+                sp->drawRoundRect(sx - 3, sy - 3, kSwatchW + 6, kSwatchH + 6, 9, ok_bg);
+                sp->drawRoundRect(sx - 2, sy - 2, kSwatchW + 4, kSwatchH + 4, 8, ok_bg);
+            }
+            sp->fillRoundRect(sx, sy, kSwatchW, kSwatchH, 7, s_bg);
+            sp->drawRoundRect(sx, sy, kSwatchW, kSwatchH, 7, selected ? white : track_bd);
+
+            // Mini face preview (two eyes + pill mouth in theme's fg color)
+            sp->fillCircle(cx - 7, kSwatchY - 4, 3, s_fg);
+            sp->fillCircle(cx + 7, kSwatchY - 4, 3, s_fg);
+            sp->fillRoundRect(cx - 7, kSwatchY + 5, 14, 4, 2, s_fg);
+        }
+
+        // --- Section 3: Prominent [ OK ] button ---
+        sp->fillRoundRect(96, 188, 128, 36, 9, ok_bg);
+        sp->drawRoundRect(96, 188, 128, 36, 9, white);
+        sp->setFont(&fonts::Font4);
+        sp->setTextDatum(lgfx::textdatum_t::middle_center);
+        sp->setTextColor(ok_fg, ok_bg);
+        sp->drawString("OK", 160, 207);
+    } else {
+        canvas.fillRect(0, 0, 320, 240, bg_outer);
+        canvas.fillRoundRect(10, 6, 300, 228, 12, card_bg);
+        canvas.drawRoundRect(10, 6, 300, 228, 12, border_c);
+        canvas.setTextDatum(lgfx::textdatum_t::middle_center);
+        canvas.setTextSize(2);
+        canvas.setTextColor(accent_c, card_bg);
+        canvas.drawString(kStopLbl[idx], 160, 58);
+        canvas.fillRoundRect(96, 188, 128, 36, 9, ok_bg);
+        canvas.setTextColor(ok_fg, ok_bg);
+        canvas.drawString("OK", 160, 206);
+    }
 }
 
 void render_task_entry(void* arg)
@@ -187,6 +331,17 @@ void render_task_entry(void* arg)
             if (screens::draw_overlay(canvas)) {
                 canvas.end_frame();
             }
+            ui_was_active = true; // force avatar full-repaint on exit
+            vTaskDelay(kPeriodTicks);
+            continue;
+        }
+        if (state->led.brightness_overlay_open.load(std::memory_order_acquire)) {
+            spin_active = false;
+            draw_led_brightness_overlay(
+                canvas,
+                state->led.user_brightness_pct.load(std::memory_order_relaxed),
+                state->face.face_color_idx.load(std::memory_order_relaxed));
+            canvas.end_frame();
             ui_was_active = true; // force avatar full-repaint on exit
             vTaskDelay(kPeriodTicks);
             continue;
@@ -290,6 +445,7 @@ void render_task_entry(void* arg)
             fin.expression = static_cast<avatar::Expression>(expr);
             fin.face_style = static_cast<avatar::FaceStyle>(
                 args.state->face.face_style.load(std::memory_order_relaxed));
+            fin.face_color_idx = args.state->face.face_color_idx.load(std::memory_order_relaxed);
             fin.hands_enabled = args.state->face.hands_enabled.load(std::memory_order_relaxed);
             fin.mouth_open = args.state->face.mouth_open.load(std::memory_order_relaxed);
             fin.gaze_h = args.state->face.gaze_target_h.load(std::memory_order_relaxed);

@@ -111,6 +111,7 @@ public:
         std::atomic<std::uint8_t> sparkle_burst_level{1}; // 1=beat, 2=accent, 3=shout/crash
         // Step 7: 9 Stack-chan face style variants (0..8, persisted to NVS) & hands toggle (default ON)
         std::atomic<std::uint8_t> face_style{0};
+        std::atomic<std::uint8_t> face_color_idx{0}; // 0..5 (0=Classic Black/White default, persisted to NVS)
         std::atomic<bool> hands_enabled{true};
         // Step 7 follow-up: Rare 360-degree full-face spin gag on Banzai (~28% chance)
         std::atomic<std::uint32_t> spin_trigger_seq{0};
@@ -295,6 +296,10 @@ public:
         // mouth_sync_enabled is true. Seeded from cfg.lip_sync_mode at
         // boot; live-writable via BLE/HTTP (no reboot needed).
         std::atomic<std::uint8_t> lip_sync_mode{0};
+        // Beat Dance LED brightness slider (4 steps: 0=OFF, 33=LOW, 67=MID, 100=HIGH;
+        // mapped strictly within power-safe PY32 ceiling 0 / 29 / 58 / 88 out of 255).
+        std::atomic<std::uint8_t> user_brightness_pct{100};
+        std::atomic<bool> brightness_overlay_open{false};
     };
     Led led;
 

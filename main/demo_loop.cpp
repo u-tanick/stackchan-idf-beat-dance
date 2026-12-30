@@ -406,50 +406,158 @@ constexpr const char* kTag = "stackchan";
             const auto td = M5.Touch.getDetail();
             static bool beat_touch_active = false;
             static bool beat_touch_swiped = false;
+            static bool beat_touch_long_fired = false;
+            static std::uint32_t beat_touch_press_ms = 0;
             static int beat_touch_x0 = 0;
             static int beat_touch_y0 = 0;
             static int beat_touch_x1 = 0;
             static int beat_touch_y1 = 0;
+            static int beat_touch_max_dx = 0;
+            static int beat_touch_max_dy = 0;
+            static bool slider_wait_release_after_open = false;
+            static bool slider_dragging = false;
+            static bool slider_ok_armed = false;
 
             const bool overlay_up = app::screens::overlay_active();
+            const bool led_slider_up =
+                g_state->led.brightness_overlay_open.load(std::memory_order_acquire);
             if (overlay_up) {
                 beat_touch_active = false;
                 beat_touch_swiped = false;
+                beat_touch_long_fired = false;
+                if (led_slider_up) {
+                    g_state->led.brightness_overlay_open.store(false, std::memory_order_release);
+                }
             }
 
             // Horizontal flick → next/prev tab for settings overlay screens.
             // In Beat Dance mode with no overlay active, we handle horizontal/vertical
-            // swipes (immediate once drag >= 36 px, 1-fire-per-touch lock) and taps below.
-            if (td.wasFlicked() && (!external_servo_control || overlay_up)) {
+            // swipes (immediate once drag >= 36 px, 1-fire-per-touch lock), 500 ms
+            // stationary long-press (LED brightness slider), and short taps below.
+            if (td.wasFlicked() && !led_slider_up && (!external_servo_control || overlay_up)) {
                 app::screens::handle_flick(td.distanceX(), td.distanceY());
             }
 
-            if (external_servo_control && !overlay_up) {
+            if (led_slider_up && !overlay_up) {
+                // LED Brightness Slider overlay is open: suppress all face/hands swipes
+                // and settings taps; handle 4-step snapped slider (OFF/LOW/MID/HIGH) + OK.
+                beat_touch_active = false;
+                beat_touch_swiped = false;
+                beat_touch_long_fired = false;
+
+                auto snap_x_to_pct = [](int tx) -> std::uint8_t {
+                    // 4 tick stops at x = 44, 121, 199, 276 (midpoints: 82, 160, 238)
+                    if (tx < 82) return 0u;    // OFF  (0%)
+                    if (tx < 160) return 33u;  // LOW  (33%)
+                    if (tx < 238) return 67u;  // MID  (67%)
+                    return 100u;               // HIGH (100%)
+                };
+                auto x_to_color_idx = [](int tx) -> std::uint8_t {
+                    // 6 swatches centered at x = 42, 89, 136, 183, 230, 277 (pitch 47)
+                    const int idx = std::clamp((tx - 19) / 47, 0, 5);
+                    return static_cast<std::uint8_t>(idx);
+                };
+
+                if (slider_wait_release_after_open) {
+                    if (!td.isPressed()) {
+                        slider_wait_release_after_open = false;
+                    }
+                } else {
+                    if (td.wasPressed() || (!slider_dragging && !slider_ok_armed && td.isPressed())) {
+                        const int tx = td.x;
+                        const int ty = td.y;
+                        if (ty >= 30 && ty <= 102 && tx >= 8 && tx <= 312) {
+                            slider_dragging = true;
+                            slider_ok_armed = false;
+                            const std::uint8_t next_pct = snap_x_to_pct(tx);
+                            const std::uint8_t prev_pct =
+                                g_state->led.user_brightness_pct.load(std::memory_order_relaxed);
+                            app::beat_dance::set_led_brightness_preview_pct(next_pct);
+                            if (next_pct != prev_pct) {
+                                ESP_LOGI(kTag, "[SC:LED] slider -> %u%% (%s, ceil=%u/255)",
+                                         static_cast<unsigned>(next_pct),
+                                         app::beat_dance::led_brightness_step_label(next_pct),
+                                         static_cast<unsigned>(
+                                             app::beat_dance::led_brightness_step_ceiling(next_pct)));
+                            }
+                        } else if (ty >= 110 && ty <= 180 && tx >= 10 && tx <= 310) {
+                            slider_dragging = false;
+                            slider_ok_armed = false;
+                            const std::uint8_t next_col = x_to_color_idx(tx);
+                            const std::uint8_t prev_col =
+                                g_state->face.face_color_idx.load(std::memory_order_relaxed);
+                            app::beat_dance::set_face_color_preview_idx(next_col);
+                            if (next_col != prev_col) {
+                                ESP_LOGI(kTag, "[SC:FACE] color theme -> %u",
+                                         static_cast<unsigned>(next_col));
+                            }
+                        } else if (ty >= 184 && ty <= 236 && tx >= 72 && tx <= 248) {
+                            slider_ok_armed = true;
+                            slider_dragging = false;
+                        }
+                    }
+
+                    if (slider_dragging && td.isPressed()) {
+                        const std::uint8_t next_pct = snap_x_to_pct(td.x);
+                        const std::uint8_t prev_pct =
+                            g_state->led.user_brightness_pct.load(std::memory_order_relaxed);
+                        if (next_pct != prev_pct) {
+                            app::beat_dance::set_led_brightness_preview_pct(next_pct);
+                            ESP_LOGI(kTag, "[SC:LED] slider drag -> %u%% (%s, ceil=%u/255)",
+                                     static_cast<unsigned>(next_pct),
+                                     app::beat_dance::led_brightness_step_label(next_pct),
+                                     static_cast<unsigned>(
+                                         app::beat_dance::led_brightness_step_ceiling(next_pct)));
+                        }
+                    }
+
+                    if (td.wasReleased() || !td.isPressed()) {
+                        if (slider_ok_armed) {
+                            const bool in_ok =
+                                (!td.wasReleased()) ||
+                                (td.x == 0 && td.y == 0) ||
+                                (td.y >= 178 && td.y <= 240 && td.x >= 56 && td.x <= 264);
+                            if (in_ok) {
+                                app::beat_dance::commit_led_brightness_overlay();
+                            }
+                        }
+                        slider_dragging = false;
+                        slider_ok_armed = false;
+                    }
+                }
+            } else if (external_servo_control && !overlay_up) {
                 // Press start: catch both wasPressed() edge and any missed-edge isPressed()
                 if (td.wasPressed() || (!beat_touch_active && td.isPressed())) {
                     beat_touch_active = true;
                     beat_touch_swiped = false;
+                    beat_touch_long_fired = false;
+                    beat_touch_press_ms = now_ms;
                     beat_touch_x0 = td.x;
                     beat_touch_y0 = td.y;
                     beat_touch_x1 = td.x;
                     beat_touch_y1 = td.y;
+                    beat_touch_max_dx = 0;
+                    beat_touch_max_dy = 0;
                     ESP_LOGI(kTag, "[SC:TOUCH] press x=%d y=%d (cnt=%u st=0x%02x)",
                              beat_touch_x0, beat_touch_y0,
                              static_cast<unsigned>(M5.Touch.getCount()),
                              static_cast<unsigned>(td.state));
                 }
 
-                // Active drag: update last_x/last_y every 20 ms tick and fire swipe immediately
-                // once drag crosses >= 36 px (with 1-fire-per-touch lock so release never double-fires
-                // or triggers the tap LED-mode toggle).
+                // Active drag/hold: update last_x/last_y every 20 ms tick, fire swipe immediately
+                // once drag crosses >= 36 px, OR open LED Brightness Slider on >= 500 ms
+                // stationary long-press (travel < 20 px) to prevent accidental popups.
                 if (beat_touch_active && td.isPressed()) {
                     beat_touch_x1 = td.x;
                     beat_touch_y1 = td.y;
-                    if (!beat_touch_swiped) {
-                        const int dx = beat_touch_x1 - beat_touch_x0;
-                        const int dy = beat_touch_y1 - beat_touch_y0;
-                        const int adx = std::abs(dx);
-                        const int ady = std::abs(dy);
+                    const int dx = beat_touch_x1 - beat_touch_x0;
+                    const int dy = beat_touch_y1 - beat_touch_y0;
+                    const int adx = std::abs(dx);
+                    const int ady = std::abs(dy);
+                    if (adx > beat_touch_max_dx) beat_touch_max_dx = adx;
+                    if (ady > beat_touch_max_dy) beat_touch_max_dy = ady;
+
+                    if (!beat_touch_swiped && !beat_touch_long_fired) {
                         if (adx >= 36 && adx * 100 > ady * 130) {
                             beat_touch_swiped = true;
                             const std::uint8_t st = app::beat_dance::step_face_style(dx < 0 ? +1 : -1);
@@ -460,6 +568,16 @@ constexpr const char* kTag = "stackchan";
                             const bool he = app::beat_dance::toggle_hands_enabled();
                             ESP_LOGI(kTag, "[SC:TOUCH] swipe_v dx=%d dy=%d -> hands=%s",
                                      dx, dy, he ? "ON" : "OFF");
+                        } else if (beat_touch_max_dx < 20 && beat_touch_max_dy < 20 &&
+                                   (now_ms - beat_touch_press_ms) >= 500u) {
+                            beat_touch_long_fired = true;
+                            slider_wait_release_after_open = true;
+                            slider_dragging = false;
+                            slider_ok_armed = false;
+                            g_state->led.brightness_overlay_open.store(true, std::memory_order_release);
+                            ESP_LOGI(kTag, "[SC:TOUCH] long_press (%lums) x=%d y=%d -> open LED brightness slider",
+                                     static_cast<unsigned long>(now_ms - beat_touch_press_ms),
+                                     beat_touch_x0, beat_touch_y0);
                         }
                     }
                 }
@@ -481,10 +599,12 @@ constexpr const char* kTag = "stackchan";
                     const int adx = std::abs(dx);
                     const int ady = std::abs(dy);
                     const bool already_swiped = beat_touch_swiped;
+                    const bool long_fired = beat_touch_long_fired;
                     beat_touch_active = false;
                     beat_touch_swiped = false;
+                    beat_touch_long_fired = false;
 
-                    if (!already_swiped) {
+                    if (!already_swiped && !long_fired) {
                         if (adx >= 36 && adx * 100 > ady * 130) {
                             const std::uint8_t st = app::beat_dance::step_face_style(dx < 0 ? +1 : -1);
                             ESP_LOGI(kTag, "[SC:TOUCH] swipe_h(rel) dx=%d dy=%d -> face_style=%u",

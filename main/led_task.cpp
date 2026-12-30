@@ -128,9 +128,9 @@ void led_task_entry(void* arg)
         const bool level_meter_active = mouth_sync && lip_mode == kLipLevelMeter;
 
         // Step 0 power safety cap: M5Base PY32 12-LED bar shares the CoreS3
-        // battery rail with dual SCS0009 servos. Cap master brightness <= 96/255
+        // battery rail with dual SCS0009 servos. Cap master brightness <= 88/255
         // so peak LED draw stays safely under ~130 mA and prevents AXP2101 UVLO.
-        constexpr std::uint8_t kMaxSafeBrightness = 96u;
+        constexpr std::uint8_t kMaxSafeBrightness = 88u;
         constexpr float kMouthFloor = 0.25f;
         std::uint8_t bright = std::min(base_bright, kMaxSafeBrightness);
         float mouth = 0.0f;

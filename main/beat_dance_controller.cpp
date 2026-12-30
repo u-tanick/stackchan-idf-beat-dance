@@ -26,7 +26,9 @@ namespace {
 constexpr const char* kTag = "beat-dance";
 constexpr const char* kNvsNamespace = "beat_dance";
 constexpr const char* kNvsKeyFaceStyle = "face_style";
+constexpr const char* kNvsKeyFaceColor = "face_color";
 constexpr const char* kNvsKeyHandsEn   = "hands_en";
+constexpr const char* kNvsKeyLedBrStep = "led_br_step";
 constexpr TickType_t kTickPeriod = pdMS_TO_TICKS(20); // 50 Hz (matches servo_task)
 
 // Led modes matching main/led_task.cpp
@@ -39,6 +41,26 @@ constexpr std::uint8_t kLedMaxHit     = 88u; // Vivid pad/kick hits & voice rain
 constexpr std::uint8_t kLedMaxMood    = 76u; // Mood glow & continuous rainbow
 constexpr std::uint8_t kLedMaxGater   = 70u; // Gater strobe (1-2 channel colors, no white)
 constexpr std::uint16_t kMinSafeServoMs = 115u; // Soften dual-SCS0009 inrush overlap
+
+// 4 tap-friendly LED brightness stops: OFF(0%) / LOW(33%) / MID(67%) / HIGH(100%)
+// Strictly mapped within the 88/255 power-safe PY32 ceiling: 0 / 29 / 58 / 88.
+constexpr std::uint8_t kLedStepPct[4]     = {0u, 33u, 67u, 100u};
+constexpr std::uint8_t kLedStepCeiling[4] = {0u, 29u, 58u, kLedMaxHit};
+constexpr const char*  kLedStepLabel[4]   = {"OFF", "LOW", "MID", "HIGH"};
+
+std::uint8_t scale_led_brightness(std::uint8_t raw_br, std::uint8_t user_pct)
+{
+    const std::uint8_t idx = led_brightness_step_index(user_pct);
+    const std::uint8_t step_ceil = kLedStepCeiling[idx];
+    if (step_ceil == 0u || raw_br == 0u) return 0u;
+    const std::uint8_t capped = std::min<std::uint8_t>(raw_br, kLedMaxHit);
+    if (idx >= 3u) return capped;
+    const std::uint32_t scaled =
+        (static_cast<std::uint32_t>(capped) * static_cast<std::uint32_t>(step_ceil) +
+         (kLedMaxHit / 2u)) /
+        static_cast<std::uint32_t>(kLedMaxHit);
+    return static_cast<std::uint8_t>(std::clamp<std::uint32_t>(scaled, 4u, step_ceil));
+}
 
 struct RxEvent {
     beat_dance_packet_t pkt;
@@ -938,7 +960,29 @@ void beat_dance_task(void*)
 
         const float audio_env = std::max({beat_env, parts_env, music_env});
         const std::uint32_t mood_rgb = mood_base_color(key_valid, is_minor, musical_key);
-        if (g_gater_override.load(std::memory_order_relaxed)) {
+        const std::uint8_t user_br_pct =
+            g_state->led.user_brightness_pct.load(std::memory_order_relaxed);
+        const bool preview_open =
+            g_state->led.brightness_overlay_open.load(std::memory_order_relaxed);
+        if (preview_open) {
+            // Live PY32 12-LED preview while LED Brightness Slider overlay is open.
+            // Strictly capped at 0 / 29 / 58 / 88 out of 255 (never > 88/255).
+            const std::uint8_t preview_br = led_brightness_step_ceiling(user_br_pct);
+            if (preview_br == 0u) {
+                g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
+                g_state->led.color.store(0u, std::memory_order_relaxed);
+                g_state->led.brightness.store(0u, std::memory_order_relaxed);
+            } else {
+                g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
+                g_state->led.color.store(0x0040F0FFu, std::memory_order_relaxed);
+                g_state->led.brightness.store(preview_br, std::memory_order_relaxed);
+            }
+        } else if (led_brightness_step_ceiling(user_br_pct) == 0u) {
+            // User set LED brightness to 0% (OFF): stay completely dark across all animations.
+            g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
+            g_state->led.color.store(0u, std::memory_order_relaxed);
+            g_state->led.brightness.store(0u, std::memory_order_relaxed);
+        } else if (g_gater_override.load(std::memory_order_relaxed)) {
             // Phase 2 (#3) + Step 0 Power-Safe Gater: BPM-synced 16th/8th-note strobe using
             // vivid 1-2 channel colors (no all-3-channel white) capped at <=70/255 (<130mA peak).
             const std::uint8_t gparam = g_gater_intensity.load(std::memory_order_relaxed);
@@ -968,7 +1012,9 @@ void beat_dance_task(void*)
             g_state->led.mode.store(strobe_on ? kLedSolid : kLedOff, std::memory_order_relaxed);
             g_state->led.color.store(strobe_on ? kStrobePalette[gater_color_step] : 0u,
                                      std::memory_order_relaxed);
-            g_state->led.brightness.store(strobe_on ? kLedMaxGater : 0u, std::memory_order_relaxed);
+            g_state->led.brightness.store(
+                strobe_on ? scale_led_brightness(kLedMaxGater, user_br_pct) : 0u,
+                std::memory_order_relaxed);
         } else {
             const auto lmode = current_led_mode();
             switch (lmode) {
@@ -977,13 +1023,15 @@ void beat_dance_task(void*)
                 if (led_rainbow_burst) {
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(8, std::memory_order_relaxed);
-                    g_state->led.brightness.store(kLedMaxHit, std::memory_order_relaxed);
+                    g_state->led.brightness.store(
+                        scale_led_brightness(kLedMaxHit, user_br_pct), std::memory_order_relaxed);
                 } else if (led_flash >= 0.14f) {
                     const std::uint8_t br = static_cast<std::uint8_t>(
                         std::clamp<float>(led_flash * static_cast<float>(kLedMaxHit), 12.0f, static_cast<float>(kLedMaxHit)));
                     g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
                     g_state->led.color.store(led_flash_color, std::memory_order_relaxed);
-                    g_state->led.brightness.store(br, std::memory_order_relaxed);
+                    g_state->led.brightness.store(
+                        scale_led_brightness(br, user_br_pct), std::memory_order_relaxed);
                 } else {
                     g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
                     g_state->led.color.store(0u, std::memory_order_relaxed);
@@ -998,19 +1046,22 @@ void beat_dance_task(void*)
                 if (led_rainbow_burst) {
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(8, std::memory_order_relaxed);
-                    g_state->led.brightness.store(kLedMaxHit, std::memory_order_relaxed);
+                    g_state->led.brightness.store(
+                        scale_led_brightness(kLedMaxHit, user_br_pct), std::memory_order_relaxed);
                 } else if (led_flash >= 0.14f) {
                     const std::uint8_t br = static_cast<std::uint8_t>(
                         std::clamp<float>(led_flash * static_cast<float>(kLedMaxHit), 12.0f, static_cast<float>(kLedMaxHit)));
                     g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
                     g_state->led.color.store(led_flash_color, std::memory_order_relaxed);
-                    g_state->led.brightness.store(br, std::memory_order_relaxed);
+                    g_state->led.brightness.store(
+                        scale_led_brightness(br, user_br_pct), std::memory_order_relaxed);
                 } else if (level >= 0.16f) {
                     const std::uint8_t br = static_cast<std::uint8_t>(
                         std::clamp<float>(level * static_cast<float>(kLedMaxMood), 12.0f, static_cast<float>(kLedMaxMood)));
                     g_state->led.mode.store(kLedSolid, std::memory_order_relaxed);
                     g_state->led.color.store(mood_rgb, std::memory_order_relaxed);
-                    g_state->led.brightness.store(br, std::memory_order_relaxed);
+                    g_state->led.brightness.store(
+                        scale_led_brightness(br, user_br_pct), std::memory_order_relaxed);
                 } else {
                     g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
                     g_state->led.color.store(0u, std::memory_order_relaxed);
@@ -1031,7 +1082,8 @@ void beat_dance_task(void*)
                         std::clamp<float>(eff * static_cast<float>(max_br), 12.0f, static_cast<float>(max_br)));
                     g_state->led.mode.store(kLedGradient, std::memory_order_relaxed);
                     g_state->led.gradient_period_ds.store(period_ds, std::memory_order_relaxed);
-                    g_state->led.brightness.store(br, std::memory_order_relaxed);
+                    g_state->led.brightness.store(
+                        scale_led_brightness(br, user_br_pct), std::memory_order_relaxed);
                 } else {
                     g_state->led.mode.store(kLedOff, std::memory_order_relaxed);
                     g_state->led.color.store(0u, std::memory_order_relaxed);
@@ -1065,7 +1117,9 @@ void beat_dance_task(void*)
 void load_face_prefs_nvs()
 {
     std::uint8_t style = 0;
+    std::uint8_t color_idx = 0;
     bool hands = true;
+    std::uint8_t led_step = 3u; // default HIGH (100%, 88/255)
     nvs_handle_t h = 0;
     if (nvs_open(kNvsNamespace, NVS_READONLY, &h) == ESP_OK) {
         std::uint8_t v = 0;
@@ -1073,20 +1127,39 @@ void load_face_prefs_nvs()
             v < static_cast<std::uint8_t>(avatar::FaceStyle::Count)) {
             style = v;
         }
+        std::uint8_t fc = 0;
+        if (nvs_get_u8(h, kNvsKeyFaceColor, &fc) == ESP_OK &&
+            fc < avatar::kFaceColorThemeCount) {
+            color_idx = fc;
+        }
         std::uint8_t he = 1;
         if (nvs_get_u8(h, kNvsKeyHandsEn, &he) == ESP_OK) {
             hands = (he != 0);
         }
+        std::uint8_t step = 3u;
+        if (nvs_get_u8(h, kNvsKeyLedBrStep, &step) == ESP_OK && step < 4u) {
+            led_step = step;
+        }
         nvs_close(h);
     }
+    const std::uint8_t led_br_pct = kLedStepPct[led_step];
     if (g_state) {
         g_state->face.face_style.store(style, std::memory_order_relaxed);
+        g_state->face.face_color_idx.store(color_idx, std::memory_order_relaxed);
         g_state->face.hands_enabled.store(hands, std::memory_order_relaxed);
+        g_state->led.user_brightness_pct.store(led_br_pct, std::memory_order_relaxed);
     }
-    ESP_LOGI(kTag, "[SC:FACE] loaded NVS face_style=%u (%s) hands_enabled=%u",
+    ESP_LOGI(kTag, "[SC:FACE] loaded NVS face_style=%u (%s) face_color=%u (%s) hands_enabled=%u",
              static_cast<unsigned>(style),
              avatar::face_style_label(static_cast<avatar::FaceStyle>(style)),
+             static_cast<unsigned>(color_idx),
+             avatar::face_color_theme(color_idx).label,
              hands ? 1u : 0u);
+    ESP_LOGI(kTag, "[SC:LED] loaded NVS led_br_step=%u (%s %u%%, ceiling=%u/255)",
+             static_cast<unsigned>(led_step),
+             kLedStepLabel[led_step],
+             static_cast<unsigned>(led_br_pct),
+             static_cast<unsigned>(kLedStepCeiling[led_step]));
 }
 
 void save_face_pref_u8_nvs(const char* key, std::uint8_t val)
@@ -1215,6 +1288,87 @@ bool toggle_hands_enabled()
     save_face_pref_u8_nvs(kNvsKeyHandsEn, next ? 1u : 0u);
     ESP_LOGI(kTag, "[SC:FACE] hands_enabled toggled -> %s", next ? "ON" : "OFF");
     return next;
+}
+
+std::uint8_t led_brightness_step_index(std::uint8_t pct)
+{
+    if (pct < 17u) return 0u;  // 0%  (OFF)
+    if (pct < 50u) return 1u;  // 33% (LOW)
+    if (pct < 84u) return 2u;  // 67% (MID)
+    return 3u;                 // 100% (HIGH)
+}
+
+std::uint8_t snap_led_brightness_pct(int pct)
+{
+    if (pct <= 0) return kLedStepPct[0];
+    if (pct >= 100) return kLedStepPct[3];
+    return kLedStepPct[led_brightness_step_index(static_cast<std::uint8_t>(pct))];
+}
+
+std::uint8_t led_brightness_step_ceiling(std::uint8_t pct)
+{
+    return kLedStepCeiling[led_brightness_step_index(pct)];
+}
+
+const char* led_brightness_step_label(std::uint8_t pct)
+{
+    return kLedStepLabel[led_brightness_step_index(pct)];
+}
+
+std::uint8_t load_led_brightness_pct_nvs()
+{
+    std::uint8_t led_step = 3u;
+    nvs_handle_t h = 0;
+    if (nvs_open(kNvsNamespace, NVS_READONLY, &h) == ESP_OK) {
+        std::uint8_t step = 3u;
+        if (nvs_get_u8(h, kNvsKeyLedBrStep, &step) == ESP_OK && step < 4u) {
+            led_step = step;
+        }
+        nvs_close(h);
+    }
+    return kLedStepPct[led_step];
+}
+
+void set_led_brightness_preview_pct(std::uint8_t pct)
+{
+    const std::uint8_t snapped = snap_led_brightness_pct(static_cast<int>(pct));
+    if (g_state) {
+        g_state->led.user_brightness_pct.store(snapped, std::memory_order_relaxed);
+    }
+}
+
+void set_face_color_preview_idx(std::uint8_t idx)
+{
+    const std::uint8_t clamped = (idx < avatar::kFaceColorThemeCount) ? idx : 0u;
+    if (g_state) {
+        g_state->face.face_color_idx.store(clamped, std::memory_order_relaxed);
+    }
+}
+
+std::uint8_t commit_led_brightness_overlay()
+{
+    std::uint8_t pct = 100u;
+    std::uint8_t color_idx = 0u;
+    if (g_state) {
+        pct = snap_led_brightness_pct(
+            static_cast<int>(g_state->led.user_brightness_pct.load(std::memory_order_relaxed)));
+        color_idx = g_state->face.face_color_idx.load(std::memory_order_relaxed);
+        if (color_idx >= avatar::kFaceColorThemeCount) color_idx = 0u;
+        g_state->led.user_brightness_pct.store(pct, std::memory_order_relaxed);
+        g_state->face.face_color_idx.store(color_idx, std::memory_order_relaxed);
+        g_state->led.brightness_overlay_open.store(false, std::memory_order_release);
+    }
+    const std::uint8_t step = led_brightness_step_index(pct);
+    save_face_pref_u8_nvs(kNvsKeyLedBrStep, step);
+    save_face_pref_u8_nvs(kNvsKeyFaceColor, color_idx);
+    ESP_LOGI(kTag, "[SC:SETTINGS] saved NVS led_br_step=%u (%s %u%%, ceil=%u/255) face_color=%u (%s)",
+             static_cast<unsigned>(step),
+             kLedStepLabel[step],
+             static_cast<unsigned>(pct),
+             static_cast<unsigned>(kLedStepCeiling[step]),
+             static_cast<unsigned>(color_idx),
+             avatar::face_color_theme(color_idx).label);
+    return pct;
 }
 
 }  // namespace stackchan::app::beat_dance

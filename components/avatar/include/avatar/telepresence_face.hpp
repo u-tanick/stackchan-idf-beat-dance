@@ -55,10 +55,33 @@ inline const char* face_style_label(FaceStyle style) noexcept
     }
 }
 
+struct FaceColorTheme {
+    const char* label;
+    std::uint8_t bg_r, bg_g, bg_b;
+    std::uint8_t fg_r, fg_g, fg_b;
+    bool is_light_bg;
+};
+
+constexpr std::uint8_t kFaceColorThemeCount = 6u;
+
+inline const FaceColorTheme& face_color_theme(std::uint8_t idx) noexcept
+{
+    static constexpr FaceColorTheme kThemes[kFaceColorThemeCount] = {
+        {"CLASSIC",   0,   0,   0, 255, 255, 255, false}, // 0: Black bg / White fg (default)
+        {"WHITE",   248, 250, 252,  18,  24,  38, true }, // 1: White bg / Dark fg
+        {"CYBER",    10,  18,  42,  34, 211, 238, false}, // 2: Cyber Navy / Neon Cyan
+        {"ACID",      8,  20,  14,  56, 255, 104, false}, // 3: Acid Dark / Acid Green
+        {"SAKURA",  252, 214, 232,  74,  20,  62, true }, // 4: Sakura Pink / Deep Plum
+        {"RETRO",    24,  16,  10, 255, 192,  48, false}, // 5: Retro Dark / Amber Gold
+    };
+    return kThemes[(idx < kFaceColorThemeCount) ? idx : 0u];
+}
+
 struct TelepresenceFrameInput {
     std::uint32_t now_ms = 0;
     Expression expression = Expression::Neutral;
     FaceStyle face_style = FaceStyle::Classic;
+    std::uint8_t face_color_idx = 0;
     bool hands_enabled = true;
     float mouth_open = 0.0f;
     float gaze_h = 0.0f;

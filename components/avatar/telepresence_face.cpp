@@ -341,7 +341,9 @@ void TelepresenceFace::draw_face_accessory_back(M5Canvas& canvas, FaceStyle styl
     }
     case FaceStyle::Headphones: {
         // High-arch DJ Headphones framing the top edge + chunky plush earpads with glowing LEDs
-        const std::uint16_t band_w = canvas.color565(226, 232, 240);
+        const std::uint16_t band_w = (bg == 0u || ((bg >> 11) + ((bg >> 5) & 0x3Fu) / 2u + (bg & 0x1Fu)) < 48u)
+                                         ? canvas.color565(226, 232, 240)
+                                         : canvas.color565(51, 65, 85);
         const std::uint16_t cyan = canvas.color565(34, 211, 238);
         const std::uint16_t magenta = canvas.color565(244, 114, 182);
         const std::uint16_t cup_dark = canvas.color565(30, 41, 59);
@@ -470,7 +472,7 @@ void TelepresenceFace::draw_face_accessory_front(M5Canvas& canvas, FaceStyle sty
     case FaceStyle::Glasses: {
         // Stylish larger Boston-style frames (~72x60 px lenses) with keyhole bridge,
         // thicker ~5px stroke, outer temple lugs, and subtle sky-blue diagonal lens shine
-        const std::uint16_t frame = canvas.color565(248, 250, 252);
+        const std::uint16_t frame = fg;
         const std::uint16_t shine = canvas.color565(56, 189, 248);
 
         auto draw_boston_lens = [&](int cx, int cy, float out_sign) {
@@ -928,8 +930,9 @@ void TelepresenceFace::render(M5Canvas& canvas, const TelepresenceFrameInput& in
     const float breath_phase = std::sin(static_cast<float>(now_ms) * 0.0022f);
     const float breath = breath_phase * 2.5f;
 
-    const std::uint16_t bg = canvas.color565(0, 0, 0);
-    const std::uint16_t fg = canvas.color565(255, 255, 255);
+    const auto& theme = face_color_theme(in.face_color_idx);
+    const std::uint16_t bg = canvas.color565(theme.bg_r, theme.bg_g, theme.bg_b);
+    const std::uint16_t fg = canvas.color565(theme.fg_r, theme.fg_g, theme.fg_b);
     const std::uint16_t blush = canvas.color565(255, 107, 157);
     const std::uint16_t soft_blush = canvas.color565(172, 72, 110);
     const std::uint16_t heart_col = canvas.color565(255, 100, 140);

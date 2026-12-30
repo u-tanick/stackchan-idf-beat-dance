@@ -262,41 +262,9 @@ extern "C" void app_main()
     // one place; everything downstream reads the profile, not board.kind().
     stackchan::board::BoardProfile profile = stackchan::board::profile_for(board.kind());
 
-    // Brief 2-color power-safe boot self-test on the physical LED bar right after
-    // Board::begin() (before any runtime tasks touch m5::In_I2C) so RED -> BLUE -> OFF
-    // visibly confirm PY32 Pin 13 is driving the 12-LED WS2812 strip cleanly.
-    if (auto* strip = board.led_strip(); strip != nullptr) {
-        strip->fill(80, 0, 0);
-        const bool r_ok = strip->show().has_value();
-        vTaskDelay(pdMS_TO_TICKS(150));
-        strip->fill(0, 0, 80);
-        const bool b_ok = strip->show().has_value();
-        vTaskDelay(pdMS_TO_TICKS(150));
-        strip->clear();
-        const bool off_ok = strip->show().has_value();
-        ESP_LOGI(kTag, "[SC:LED] boot self-test RED(150ms)->BLUE(150ms)->OFF (r=%d b=%d off=%d)",
-                 r_ok ? 1 : 0, b_ok ? 1 : 0, off_ok ? 1 : 0);
-    }
-
-    // Reserve the conversation task's internal-RAM speaker ring *now*, before
-    // anything else has a chance to chew up DRAM. The conversation task itself
-    // doesn't start until Wi-Fi associates (~12 s in), and by then other
-    // subsystems (camera link's IRAM overhead, mbedtls sessions, BLE pools,
-    // SSE monitor stack, …) have driven the largest contiguous internal-RAM
-    // block below the 8 KiB we need per segment, and the alloc fails. Doing it
-    // here (right after Board::begin(), largest ≈ 29 KiB) is the only stable
-    // window. Ownership lives here — conv-task only reads from these buffers
-    // and never frees them. nullptr on failure → conv-task disables itself
-    // cleanly, the rest of the firmware keeps running.
-
-
     // Diagnostic register dump of the internal-I2C chips (AXP2101 / AW9523 /
-    // PY32). Read-only; needed for debugging the recurring "LCD backlight off
-    // after LED init" issue — the dump captures whatever state the chips
-    // landed in at boot so we can diff against a healthy boot. Runs BEFORE
-    // any LED / PY32 access in the rest of app_main so the snapshot reflects
-    // the post-corruption state we want to investigate, not a fresh-write
-    // state we created ourselves.
+    // PY32). Read-only; runs BEFORE any LED / PY32 writes so the snapshot reflects
+    // the clean post-Board::begin() state.
     stackchan::app::dump_internal_i2c_registers();
 
     // NVS init + config load — moved ahead of the camera init so the ASR
@@ -308,6 +276,32 @@ extern "C" void app_main()
         if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
             nvs_flash_erase();
             nvs_flash_init();
+        }
+    }
+
+    // Brief 2-color power-safe boot self-test on the physical LED bar (before any
+    // runtime tasks touch m5::In_I2C), scaled by persisted user LED brightness (0% = OFF).
+    if (auto* strip = board.led_strip(); strip != nullptr) {
+        const std::uint8_t saved_pct = stackchan::app::beat_dance::load_led_brightness_pct_nvs();
+        const std::uint8_t test_br =
+            static_cast<std::uint8_t>(std::min<std::uint8_t>(
+                80u, stackchan::app::beat_dance::led_brightness_step_ceiling(saved_pct)));
+        if (test_br == 0u) {
+            strip->clear();
+            const bool off_ok = strip->show().has_value();
+            ESP_LOGI(kTag, "[SC:LED] boot self-test skipped (led_br_pct=0%% OFF, clear=%d)",
+                     off_ok ? 1 : 0);
+        } else {
+            strip->fill(test_br, 0, 0);
+            const bool r_ok = strip->show().has_value();
+            vTaskDelay(pdMS_TO_TICKS(150));
+            strip->fill(0, 0, test_br);
+            const bool b_ok = strip->show().has_value();
+            vTaskDelay(pdMS_TO_TICKS(150));
+            strip->clear();
+            const bool off_ok = strip->show().has_value();
+            ESP_LOGI(kTag, "[SC:LED] boot self-test RED(150ms)->BLUE(150ms)->OFF br=%u/255 (r=%d b=%d off=%d)",
+                     static_cast<unsigned>(test_br), r_ok ? 1 : 0, b_ok ? 1 : 0, off_ok ? 1 : 0);
         }
     }
     static stackchan::config::DeviceConfig cfg = stackchan::config::load();
