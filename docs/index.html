@@ -309,6 +309,50 @@
       max-width: 470px;
     }
 
+    .visual-guide-list {
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+    .visual-guide-figure {
+      background: rgba(11, 15, 26, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 14px;
+      padding: 0.85rem;
+    }
+    .visual-guide-figure figcaption {
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--cyan);
+      margin-bottom: 0.6rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+    .visual-guide-figure figcaption span.open-hint {
+      font-size: 0.76rem;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .visual-guide-figure a {
+      display: block;
+      text-decoration: none;
+    }
+    .visual-guide-img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 10px;
+      border: 1px solid rgba(244, 114, 182, 0.30);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .visual-guide-img:hover {
+      border-color: var(--cyan);
+      transform: translateY(-1px);
+    }
+
     footer {
       text-align: center;
       color: var(--muted);
@@ -420,6 +464,34 @@
           <h3>🌈 PY32 + NEKOMIMI LED &amp; 360°回転</h3>
           <p>M5Base PY32 12-LED と GROVE NEKOMIMI 18-LED の両方に対応（無音時は完全消灯）。バッテリー駆動時のバンザイ演出では交互360°回転（EEPROM復帰検証付き）も発動します！</p>
         </div>
+      </div>
+    </section>
+
+    <!-- Visual Guide -->
+    <section class="card">
+      <div class="card-header">
+        <span class="step-badge green">VISUAL GUIDE</span>
+        <h2>手描き図解マニュアル（操作ガイド・9種フェイス &amp; 8色テーマ）</h2>
+      </div>
+      <div class="visual-guide-list">
+        <figure class="visual-guide-figure">
+          <figcaption>
+            <span>1. タッチ操作・LED 演出・ビートダンス連動ガイド</span>
+            <span class="open-hint">クリックで拡大表示</span>
+          </figcaption>
+          <a href="./images/stackchan_guide.png" target="_blank" rel="noopener">
+            <img src="./images/stackchan_guide.png" alt="Stack-chan タッチ操作およびビート連動ガイド" class="visual-guide-img" loading="lazy">
+          </a>
+        </figure>
+        <figure class="visual-guide-figure">
+          <figcaption>
+            <span>2. 9 種フェイスバリエーション &amp; 8 色フェイスカラー一覧</span>
+            <span class="open-hint">クリックで拡大表示</span>
+          </figcaption>
+          <a href="./images/stackchan_faces_and_colors.png" target="_blank" rel="noopener">
+            <img src="./images/stackchan_faces_and_colors.png" alt="Stack-chan 9 種フェイスバリエーションおよび 8 色テーマ一覧" class="visual-guide-img" loading="lazy">
+          </a>
+        </figure>
       </div>
     </section>
 

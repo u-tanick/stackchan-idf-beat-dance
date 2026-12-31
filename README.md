@@ -14,6 +14,8 @@
 | **Web Flasher (Stack-chan)** | <https://u-tanick.github.io/stackchan-idf-beat-dance/> |
 | **Web Flasher (KANTAN Sampler)** | <https://u-tanick.github.io/kantan-play-core-for-stackchan-idf-beat-dance/> |
 
+![Beat Dance Edition システム全体図](docs/images/system_overview.png)
+
 ---
 
 ## クイックスタート (Web Flasher & ハードウェア)
@@ -60,11 +62,15 @@
 | **上下スワイプ** | **両手アニメーション**の ON / OFF を切替 | NVS 保存 |
 | **1.0 秒長押し** | **Settings オーバーレイ**を開く（下記項目をリアルタイムプレビュー調整） | `OK` で NVS 保存 |
 
+![Stack-chan タッチ操作 & ビート連動ガイド](docs/images/stackchan_guide.png)
+
 #### Settings オーバーレイ内の設定項目
 
 - **M5Base PY32 LED 輝度**: 4 段階タップ／ドラッグ対応（`OFF` / `LOW` / `MID` / `HIGH`、省電力安全上限適用）
 - **GROVE NEKOMIMI LED 輝度**: 4 段階独立調整（`OFF` / `LOW` / `MID` / `HIGH`）
 - **Face Color テーマ**: **8 色のビビッドなフェイスカラー**から選択可能
+
+![Stack-chan 9 種フェイスバリエーション & 8 色テーマ一覧](docs/images/stackchan_faces_and_colors.png)
 
 ---
 
