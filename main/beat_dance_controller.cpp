@@ -186,19 +186,19 @@ void eval_dance_pose(std::uint8_t mode, float phi, float& out_yaw, float& out_pi
     const float s = std::sin(phi);
     switch (mode) {
     case DANCE_MODE_FIGURE8:
-        // Mode 1 (八の字 ∞ リサージュ): wide silky figure-8 centered around upward gaze (+4..+32 deg)
-        out_yaw   = 38.0f * s;
+        // Mode 1 (八の字 ∞ リサージュ): balanced silky figure-8 centered around upward gaze (+4..+32 deg)
+        out_yaw   = 30.0f * s;
         out_pitch = 18.0f + 14.0f * std::sin(2.0f * phi);
         break;
     case DANCE_MODE_VHOP:
-        // Mode 2 (左右ホップ): bold diagonal V-Hop (UP-RIGHT +34 -> CENTER +12 -> UP-LEFT +34 -> CENTER +12)
-        out_yaw   = 42.0f * s;
+        // Mode 2 (左右ホップ): balanced diagonal V-Hop (UP-RIGHT +34 -> CENTER +12 -> UP-LEFT +34 -> CENTER +12)
+        out_yaw   = 34.0f * s;
         out_pitch = 12.0f + 22.0f * std::fabs(s);
         break;
     case DANCE_MODE_SWAY:
     default:
-        // Mode 0 (左右首振り): expressive horizontal groove with steady +15 deg upward gaze
-        out_yaw   = 34.0f * s;
+        // Mode 0 (左右首振り): balanced horizontal groove with steady +15 deg upward gaze
+        out_yaw   = 26.0f * s;
         out_pitch = 15.0f;
         break;
     }
@@ -697,11 +697,16 @@ void beat_dance_task(void*)
                         led_rainbow_until_ms = now + 450u;
                     }
                     emit_sparkles(now, 3u, /*force=*/is_live_manual);
-                } else if (is_crash_banzai && (is_live_manual || (allow_accent && ((p.flags & BEAT_FLAG_ACCENT) != 0)))) {
-                    // Crash / Ride Banzai (explicit user press or custom 90s loop accent; NEVER automated Baseline):
-                    // Lively upward head-pop accent (+45 deg) + Banzai!
+                } else if (is_crash_banzai) {
+                    // Crash / Ride Banzai:
+                    // Display/avatar/LED effects (Banzai hands, Happy/Surprised, LCD face spin gag,
+                    // rainbow burst, sparkles) ALWAYS run on Baseline + custom loops!
+                    // Physical servo upward head-pop fires ONLY on explicit manual presses or
+                    // custom 90s loop accent cues (NEVER on automated Baseline playback).
                     shout_until_ms = std::max(shout_until_ms, now + 520u);
-                    trigger_accent_pop(now, 1.0f);
+                    if (is_live_manual || (allow_accent && ((p.flags & BEAT_FLAG_ACCENT) != 0))) {
+                        trigger_accent_pop(now, 1.0f);
+                    }
                     if (is_live_manual) {
                         trigger_banzai(now, 580u, /*allow_phys_spin=*/true);
                     } else if (now >= manual_override_until_ms) {
