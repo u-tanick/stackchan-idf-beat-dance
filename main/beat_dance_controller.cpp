@@ -179,25 +179,27 @@ float wrap_pi(float rad)
 
 // Strictly exclusive 3-tier choreography evaluator (no muddy mixing between modes).
 // Continuous phase phi (0..2*PI per 2 beats) is deterministically locked to packet step64.
+// Active dancing uses a ~+15 deg upward gaze baseline (positive Pitch = UP on SCS0009,
+// limits [-5, +52]) for natural eye contact from a desk, while idle/stopped rests at 0 deg.
 void eval_dance_pose(std::uint8_t mode, float phi, float& out_yaw, float& out_pitch)
 {
     const float s = std::sin(phi);
     switch (mode) {
     case DANCE_MODE_FIGURE8:
-        // Mode 1 (八の字 ∞ リサージュ): silky figure-8 Lissajous curve
-        out_yaw   = 22.0f * s;
-        out_pitch = 10.0f + 13.0f * std::sin(2.0f * phi);
+        // Mode 1 (八の字 ∞ リサージュ): wide silky figure-8 centered around upward gaze (+4..+32 deg)
+        out_yaw   = 38.0f * s;
+        out_pitch = 18.0f + 14.0f * std::sin(2.0f * phi);
         break;
     case DANCE_MODE_VHOP:
-        // Mode 2 (左右ホップ): UP-RIGHT -> CENTER -> UP-LEFT -> CENTER
-        out_yaw   = 24.0f * s;
-        out_pitch = 2.0f + 20.0f * std::fabs(s);
+        // Mode 2 (左右ホップ): bold diagonal V-Hop (UP-RIGHT +34 -> CENTER +12 -> UP-LEFT +34 -> CENTER +12)
+        out_yaw   = 42.0f * s;
+        out_pitch = 12.0f + 22.0f * std::fabs(s);
         break;
     case DANCE_MODE_SWAY:
     default:
-        // Mode 0 (左右首振り): calm horizontal groove
-        out_yaw   = 20.0f * s;
-        out_pitch = 4.0f;
+        // Mode 0 (左右首振り): expressive horizontal groove with steady +15 deg upward gaze
+        out_yaw   = 34.0f * s;
+        out_pitch = 15.0f;
         break;
     }
     out_pitch = std::clamp(out_pitch, -5.0f, 52.0f);
@@ -491,7 +493,8 @@ void beat_dance_task(void*)
         accent_pop_active = true;
         accent_pop_start_ms = ts;
         last_accent_pop_ms = ts;
-        accent_pop_peak_pitch = std::clamp(28.0f + 4.0f * vel, 28.0f, 32.0f);
+        // Lively upward head-pop clearly above the +15..+34 deg active dance range (clamped safely <= +52 deg)
+        accent_pop_peak_pitch = std::clamp(40.0f + 5.0f * vel, 40.0f, 45.0f);
     };
 
     auto sync_section_from_flags = [&](std::uint8_t flags) {
@@ -613,11 +616,15 @@ void beat_dance_task(void*)
 
                 const bool is_crash_banzai =
                     (p.part_id == BEAT_PART_DRUM_OTHER) && (p.note_number == 9u || p.note_number == 10u);
+                // Baseline playback (DANCE_MODE_SWAY, non-live) MUST NEVER trigger upward head-pop accents!
+                // Accents fire ONLY on explicit user manual presses OR custom 90s loop accent cues.
+                const bool allow_accent = is_live_manual || (active_dance_mode != DANCE_MODE_SWAY);
                 const bool is_accent_hit =
-                    ((p.flags & BEAT_FLAG_ACCENT) != 0) ||
-                    is_crash_banzai ||
-                    (p.part_id == BEAT_PART_DRUM_SNARE && p.note_number == 3u) ||
-                    (is_live_manual && phys_row == 0u);
+                    allow_accent &&
+                    (((p.flags & BEAT_FLAG_ACCENT) != 0) ||
+                     (is_live_manual && is_crash_banzai) ||
+                     (is_live_manual && p.part_id == BEAT_PART_DRUM_SNARE && p.note_number == 3u) ||
+                     (is_live_manual && phys_row == 0u));
 
                 // While transport is actively dancing, keep 3-tier choreography fluid (zero 900ms freeze!)
                 // and fire lively ~280ms upward head-pop accents on CLAP/CRASH/Top-Row hits.
@@ -690,8 +697,9 @@ void beat_dance_task(void*)
                         led_rainbow_until_ms = now + 450u;
                     }
                     emit_sparkles(now, 3u, /*force=*/is_live_manual);
-                } else if (is_crash_banzai) {
-                    // Crash / Ride Banzai: lively upward head-pop accent (+32 deg) + Banzai!
+                } else if (is_crash_banzai && (is_live_manual || (allow_accent && ((p.flags & BEAT_FLAG_ACCENT) != 0)))) {
+                    // Crash / Ride Banzai (explicit user press or custom 90s loop accent; NEVER automated Baseline):
+                    // Lively upward head-pop accent (+45 deg) + Banzai!
                     shout_until_ms = std::max(shout_until_ms, now + 520u);
                     trigger_accent_pop(now, 1.0f);
                     if (is_live_manual) {
