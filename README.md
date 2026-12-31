@@ -1,4 +1,4 @@
-# stackchan-idf — Beat Dance Edition (v1.1.0)
+# stackchan-idf — Beat Dance Edition (v1.2.0)
 
 > [!IMPORTANT]
 > **Unofficial Community Mod / 非公式カスタムファームウェア**
@@ -8,7 +8,7 @@
 | 項目 | 内容 |
 |---|---|
 | **公式ベース版 (Official Base)** | `stackchan-idf v0.15.0-alpha.3` (`dec34ad6`) — [ciniml/stackchan-idf](https://github.com/ciniml/stackchan-idf) |
-| **カスタム版 (Mod Version)** | **Beat Dance Edition `v1.1.0`** |
+| **カスタム版 (Mod Version)** | **Beat Dance Edition `v1.2.0`** |
 | **上流ドキュメント (Upstream README)** | [docs/README_UPSTREAM.md](docs/README_UPSTREAM.md)（日本語） / [README.en.md](README.en.md)（English） |
 | **連携サンプラー側リポジトリ** | [u-tanick/kantan-play-core-for-stackchan-idf-beat-dance](https://github.com/u-tanick/kantan-play-core-for-stackchan-idf-beat-dance) |
 | **Web Flasher (Stack-chan)** | <https://u-tanick.github.io/stackchan-idf-beat-dance/> |
@@ -24,7 +24,7 @@
 
 1. M5Stack CoreS3 Stack-chan を PC に USB 接続します。
 2. Google Chrome / Microsoft Edge で [Stack-chan Beat Dance Web Flasher](https://u-tanick.github.io/stackchan-idf-beat-dance/) を開きます。
-3. 1 クリックでファームウェア（`v1.1.0`）を書き込みます。**microSD カード不要**で、起動後すぐにダンス待機状態になります。
+3. 1 クリックでファームウェア（`v1.2.0`）を書き込みます。**microSD カード不要**で、起動後すぐにダンス待機状態になります。
 
 ### Step 2: KANTAN Play core と無線ビート同期
 
@@ -50,7 +50,7 @@
 
 | 機能 | 内容 |
 |---|---|
-| **決定論的 Yaw ロックステップ** | パケットの `step64` / `seq_num` から左右位相を決定論的に計算し、複数台の Stack-chan が揃った向きでシンクロダンス |
+| **3 段階シンクロダンス (v1.2.0)** | パケット `step64` 位相同期により **Baseline 左右首振り (`±26°`) → 90s 1 ページ 八の字 ∞ (`±30°`) → 声ループ / EFCT / 2 ページ以上 V 字ホップ (`±34°`)** を 150 ms クロスフェードで複数台完全ロックステップ。ダンス中は **+15° 上向き目線**（待機時 `0°`）、Baseline 画面演出を維持しつつ CLAP / CRASH / 上段アクセントで上向きポップ |
 | **SCS0009 自動リカバリ** | サーボのエラー／過負荷／トルク抜けを検知して自動復帰（定期リフレッシュ対応） |
 | **バッテリー限定 360° スピン** | USB 給電中はケーブル巻き込み防止のため無効化し、バッテリー駆動時のみ安全な 360° スピンを実行（EEPROM 角度リミット復元確認付き） |
 

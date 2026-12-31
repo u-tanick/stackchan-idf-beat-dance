@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Stack-chan — Beat Dance Edition (Unofficial Mod) Web Flasher</title>
-  <meta name="description" content="非公式コミュニティMOD「Beat Dance Edition v1.1.0」for stackchan-idf (M5Stack CoreS3) ブラウザ書き込みページ">
+  <meta name="description" content="非公式コミュニティMOD「Beat Dance Edition v1.2.0」for stackchan-idf (M5Stack CoreS3) ブラウザ書き込みページ">
   <script
     type="module"
     src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"
@@ -407,9 +407,9 @@
         </div>
         <div class="ver-box">
           <div class="label">Custom Mod Build</div>
-          <div class="value green">Beat Dance Edition v1.1.0</div>
+          <div class="value green">Beat Dance Edition v1.2.0</div>
           <div class="meta">
-            Target: M5Stack CoreS3 (ESP32-S3, 16MB ADR-001) · ESP-NOW Ch 1 · <code>fdf5b85</code>
+            Target: M5Stack CoreS3 (ESP32-S3, 16MB ADR-001) · ESP-NOW Ch 1 · 3段階シンクロダンス · <code>26b4b14</code>
           </div>
         </div>
       </div>
@@ -429,7 +429,7 @@
       </p>
 
       <div class="action-center">
-        <esp-web-install-button manifest="./manifest_stackchan_beat_dance.json?v=1.1.0">
+        <esp-web-install-button manifest="./manifest_stackchan_beat_dance.json?v=1.2.0">
           <button slot="activate" class="neon-btn primary">
             🤖 Beat Dance ｽﾀｯｸﾁｬﾝを書き込む
           </button>
@@ -458,8 +458,8 @@
       </div>
       <div class="guide-grid">
         <div class="guide-item">
-          <h3>📡 複数台ロックステップ &amp; 無線検出（v1.1.0 NEW）</h3>
-          <p>親機の無線スキャンへ自動応答（衝突回避ジッタ付き）！パケット位相同期により<strong>複数台のｽﾀｯｸﾁｬﾝが左右完全同方向でロックステップダンス</strong>＆SCS0009 サーボ自動復帰（過負荷/瞬断保護）搭載。</p>
+          <h3>💃 3段階シンクロダンス &amp; +15°目線（v1.2.0 NEW）</h3>
+          <p>親機の演奏に応じ <strong>Baseline 左右首振り (±26°) → 90s 1ページ 八の字 ∞ (±30°) → 声ループ/EFCT/2ページ以上 V字ホップ (±34°)</strong> を150ms滑らか切替＆複数台完全ロックステップ！ダンス中は <strong>+15°上向き目線</strong>（待機時は0°）、Baseline 画面演出（バンザイ・顔スピン）も維持しつつ CLAP/CRASH/上段アクセントでキレよく上向きポップ。</p>
         </div>
         <div class="guide-item">
           <h3>⚙️ 設定オーバーレイ（1.0秒長押し）</h3>
