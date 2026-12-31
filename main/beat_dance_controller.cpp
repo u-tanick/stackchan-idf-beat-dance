@@ -150,6 +150,59 @@ std::uint32_t hsv_to_rgb24(float h_deg)
            static_cast<std::uint32_t>(b);
 }
 
+constexpr float kPi    = 3.14159265f;
+constexpr float kTwoPi = 6.28318530f;
+
+const char* dance_mode_label(std::uint8_t mode)
+{
+    switch (mode) {
+    case DANCE_MODE_FIGURE8: return "FIGURE8";
+    case DANCE_MODE_VHOP:    return "VHOP";
+    case DANCE_MODE_SWAY:
+    default:                 return "SWAY";
+    }
+}
+
+float wrap_2pi(float rad)
+{
+    rad = std::fmod(rad, kTwoPi);
+    if (rad < 0.0f) rad += kTwoPi;
+    return rad;
+}
+
+float wrap_pi(float rad)
+{
+    rad = std::fmod(rad + kPi, kTwoPi);
+    if (rad < 0.0f) rad += kTwoPi;
+    return rad - kPi;
+}
+
+// Strictly exclusive 3-tier choreography evaluator (no muddy mixing between modes).
+// Continuous phase phi (0..2*PI per 2 beats) is deterministically locked to packet step64.
+void eval_dance_pose(std::uint8_t mode, float phi, float& out_yaw, float& out_pitch)
+{
+    const float s = std::sin(phi);
+    switch (mode) {
+    case DANCE_MODE_FIGURE8:
+        // Mode 1 (八の字 ∞ リサージュ): silky figure-8 Lissajous curve
+        out_yaw   = 22.0f * s;
+        out_pitch = 10.0f + 13.0f * std::sin(2.0f * phi);
+        break;
+    case DANCE_MODE_VHOP:
+        // Mode 2 (左右ホップ): UP-RIGHT -> CENTER -> UP-LEFT -> CENTER
+        out_yaw   = 24.0f * s;
+        out_pitch = 2.0f + 20.0f * std::fabs(s);
+        break;
+    case DANCE_MODE_SWAY:
+    default:
+        // Mode 0 (左右首振り): calm horizontal groove
+        out_yaw   = 20.0f * s;
+        out_pitch = 4.0f;
+        break;
+    }
+    out_pitch = std::clamp(out_pitch, -5.0f, 52.0f);
+}
+
 struct SectionProfile {
     float servo_scale;
     float hand_scale;
@@ -231,9 +284,26 @@ void beat_dance_task(void*)
     float cmd_pitch = 0.0f;
     std::uint16_t cmd_move_ms = 220;
 
+    // 3-Tier Synchronized Dance Choreography engine state (SWAY / FIGURE8 / VHOP + upward accent pop)
+    std::uint8_t active_dance_mode = DANCE_MODE_SWAY;
+    std::uint8_t prev_dance_mode = DANCE_MODE_SWAY;
+    std::uint32_t mode_blend_start_ms = 0;
+    constexpr std::uint32_t kModeBlendMs = 150u;
+    float dance_phi = 0.0f;
+    bool dance_phi_valid = false;
+    std::uint32_t dance_last_step_ms = 0;
+    std::uint32_t dance_ramp_start_ms = 0;
+    constexpr std::uint32_t kDanceRampMs = 200u;
+
+    // One-shot ~280ms upward head-pop accent (CLAP / CRASH / Top-Row accent hits)
+    bool accent_pop_active = false;
+    std::uint32_t accent_pop_start_ms = 0;
+    std::uint32_t last_accent_pop_ms = 0;
+    float accent_pop_peak_pitch = 30.0f;
+    constexpr std::uint32_t kAccentPopDurMs = 280u;
+    constexpr std::uint32_t kAccentPopCooldownMs = 320u;
+
     int sway_dir = 1;
-    std::uint8_t prev_tick_step64 = 0xFFu;
-    std::uint8_t last_env_qbeat = 0xFFu;
     bool nod_up = false;
     float nod_return_pitch = 3.0f;
     std::int8_t next_phys_spin_dir = 1; // Strictly alternates +1 (CW) -> -1 (CCW) for zero net twist
@@ -241,10 +311,8 @@ void beat_dance_task(void*)
     std::uint32_t last_active_ms = 0;
     std::uint32_t last_onset_ms = 0;
     std::uint32_t last_pad_servo_ms = 0;
-    std::uint32_t manual_override_until_ms = 0;   // 900ms crisp spotlight for live manual finger presses
+    std::uint32_t manual_override_until_ms = 0;   // Crisp spotlight for manual finger presses when stopped / Voice Banzai
     std::uint32_t transport_playing_until_ms = 0; // Active while BEAT_FLAG_PLAYING packets arrive
-    std::uint32_t next_groove_ms = 0;             // Steady quarter-note Yaw groove clock
-    std::uint32_t last_groove_ms = 0;             // Anti-double-step guard between TICK and BPM clock
     std::uint32_t nod_return_at_ms = 0;
     std::uint32_t shout_until_ms = 0;
     std::uint32_t banzai_until_ms = 0;
@@ -350,9 +418,20 @@ void beat_dance_task(void*)
         g_state->servo.speed_override.store(0, std::memory_order_relaxed);
     };
 
-    // Strict 1-axis-at-a-time helpers (zero chaotic simultaneous Yaw+Pitch diagonals):
-    //   - apply_yaw_only:   sways Yaw left/right while holding Pitch cleanly at 0 deg
-    //   - apply_pitch_only: pops/looks Pitch upward while centering Yaw cleanly at 0 deg
+    // Smooth 50 Hz trajectory streaming helper (small per-frame deltas -> zero inrush, silky curves)
+    auto apply_servo_stream = [&](float yaw, float pitch, std::uint16_t move_ms) {
+        cmd_yaw = clamp_deg(yaw, g_limits.yaw_min_deg, g_limits.yaw_max_deg);
+        cmd_pitch = clamp_deg(pitch, g_limits.pitch_min_deg, g_limits.pitch_max_deg);
+        cmd_move_ms = std::clamp<std::uint16_t>(move_ms, 55, 260);
+        if (!g_state->servo.spin360_busy.load(std::memory_order_relaxed)) {
+            g_state->servo.target_yaw_deg.store(cmd_yaw, std::memory_order_relaxed);
+        }
+        g_state->servo.target_pitch_deg.store(cmd_pitch, std::memory_order_relaxed);
+        g_state->servo.move_time_ms.store(cmd_move_ms, std::memory_order_relaxed);
+        g_state->servo.speed_override.store(0, std::memory_order_relaxed);
+    };
+
+    // Strict 1-axis-at-a-time helpers for discrete gestures (stopped manual hits / Voice Banzai / Scratch):
     auto apply_yaw_only = [&](float yaw, std::uint16_t move_ms) {
         nod_up = false;
         apply_servo(yaw, 0.0f, move_ms);
@@ -369,29 +448,50 @@ void beat_dance_task(void*)
         apply_servo(0.0f, 0.0f, move_ms);
     };
 
-    // Steady, predictable Quarter-Note Groove during Play:
-    // Smooth, well-mannered alternating Yaw-only head sway (-20 deg <-> +20 deg, Pitch 0 deg, 280..320ms).
-    // Uses deterministic packet-phase direction (forced_dir = +1 / -1) whenever available so
-    // multiple Stack-chans ALWAYS turn the exact same Left/Right direction in lockstep even after
-    // packet drops or mid-song selection changes!
-    auto step_beat_groove = [&](std::uint32_t ts, int forced_dir = 0) {
-        if (scratch_active || g_gater_override.load(std::memory_order_relaxed) ||
-            ts < manual_override_until_ms || nod_up) {
+    auto sync_dance_mode_from_flags = [&](std::uint8_t flags, std::uint32_t ts) {
+        std::uint8_t next_mode = BEAT_FLAG_GET_DANCE(flags);
+        if (next_mode > DANCE_MODE_VHOP) {
+            next_mode = DANCE_MODE_VHOP;
+        }
+        if (next_mode != active_dance_mode) {
+            prev_dance_mode = active_dance_mode;
+            active_dance_mode = next_mode;
+            mode_blend_start_ms = ts;
+            ESP_LOGI(kTag, "[SC:DANCE_MODE] %s -> %s (phi=%.2f bpm=%.1f)",
+                     dance_mode_label(prev_dance_mode),
+                     dance_mode_label(active_dance_mode),
+                     dance_phi, bpm);
+        }
+    };
+
+    // Deterministic multi-unit phase lock: 1 full 2*PI cycle per 2 beats (32 steps of step64).
+    // All Stack-chans receive identical step64 + bpm_x10, staying 100% in lockstep.
+    auto lock_dance_phase = [&](std::uint8_t step64, float pull_gain, std::uint32_t ts) {
+        const float pkt_phi = static_cast<float>(step64 & 31u) * (kTwoPi / 32.0f);
+        if (!dance_phi_valid) {
+            dance_phi = pkt_phi;
+            dance_phi_valid = true;
+            dance_last_step_ms = ts;
+            dance_ramp_start_ms = ts;
             return;
         }
-        if (last_groove_ms != 0 && (ts - last_groove_ms) < 200u) {
-            return;
-        }
-        last_groove_ms = ts;
-        if (forced_dir != 0) {
-            sway_dir = (forced_dir > 0) ? 1 : -1;
+        const float err = wrap_pi(pkt_phi - dance_phi);
+        if (std::fabs(err) > 1.35f) {
+            dance_phi = pkt_phi;
         } else {
-            sway_dir = -sway_dir;
+            dance_phi = wrap_2pi(dance_phi + err * pull_gain);
         }
-        const float beat_ms_f = 60000.0f / std::clamp(bpm, 50.0f, 220.0f);
-        const std::uint16_t groove_move_ms = static_cast<std::uint16_t>(
-            std::clamp<float>(beat_ms_f * 0.62f, 280.0f, 320.0f));
-        apply_yaw_only(sway_dir * 20.0f, groove_move_ms);
+    };
+
+    auto trigger_accent_pop = [&](std::uint32_t ts, float vel) {
+        if (scratch_active) return;
+        if (last_accent_pop_ms != 0 && (ts - last_accent_pop_ms) < kAccentPopCooldownMs) {
+            return;
+        }
+        accent_pop_active = true;
+        accent_pop_start_ms = ts;
+        last_accent_pop_ms = ts;
+        accent_pop_peak_pitch = std::clamp(28.0f + 4.0f * vel, 28.0f, 32.0f);
     };
 
     auto sync_section_from_flags = [&](std::uint8_t flags) {
@@ -413,17 +513,13 @@ void beat_dance_task(void*)
             if (p.bpm_x10 >= 400 && p.bpm_x10 <= 2400) {
                 bpm = p.bpm_x10 / 10.0f;
             }
-            const std::uint32_t beat_ms = static_cast<std::uint32_t>(
-                std::clamp<float>(60000.0f / std::clamp(bpm, 50.0f, 220.0f), 250.0f, 1200.0f));
-            const std::uint16_t half_beat_ms = static_cast<std::uint16_t>(
-                std::clamp<float>(30000.0f / bpm, 110.0f, 340.0f));
 
             switch (p.event_type) {
             case BEAT_EVENT_ENVELOPE: {
-                // Rule A: BEAT_EVENT_ENVELOPE NEVER moves servos!
-                // Drives mouth lip-sync, hand swing energy, and gentle ambient LEDs only so
-                // complex sampler/beat audio waves never cause chaotic head twitching.
+                // Drives mouth lip-sync, hand swing energy, ambient LEDs, 3-tier dance mode,
+                // and deterministic 30 Hz phase lock (no erratic audio-amplitude servo jitter!).
                 sync_section_from_flags(p.flags);
+                sync_dance_mode_from_flags(p.flags, now);
                 const auto sp = section_profile(current_section, multi_section_seen);
                 if (BEAT_KEY_MOOD_IS_VALID(p.part_id)) {
                     key_valid = true;
@@ -443,19 +539,8 @@ void beat_dance_task(void*)
                 const bool playing = (p.flags & BEAT_FLAG_PLAYING) != 0;
                 if (playing) {
                     transport_playing_until_ms = now + 650u;
-                    if (next_groove_ms == 0) {
-                        next_groove_ms = now;
-                    }
                     // Multi-unit phase lock: ENVELOPE carries step_phase (0..63) in led_pattern at 30 Hz.
-                    // If a unit joins mid-song or drops a TICK packet, resync quarter-note Yaw parity within 33 ms.
-                    const std::uint8_t env_step64 = p.led_pattern & 0x3Fu;
-                    const std::uint8_t qbeat = (env_step64 >> 4) & 0x03u;
-                    if (last_env_qbeat != 0xFFu && qbeat != last_env_qbeat) {
-                        const int sync_dir = ((qbeat & 1u) == 0u) ? 1 : -1;
-                        next_groove_ms = now + beat_ms;
-                        step_beat_groove(now, sync_dir);
-                    }
-                    last_env_qbeat = qbeat;
+                    lock_dance_phase(p.led_pattern & 0x3Fu, 0.28f, now);
                 }
                 if (combined > 0.04f || playing) {
                     last_active_ms = now;
@@ -505,46 +590,55 @@ void beat_dance_task(void*)
 
             case BEAT_EVENT_PAD_HIT: {
                 sync_section_from_flags(p.flags);
+                sync_dance_mode_from_flags(p.flags, now);
                 const auto sp = section_profile(current_section, multi_section_seen);
                 last_active_ms = now;
                 const bool woke_now = is_idle;
                 is_idle = false;
+                const bool transport_active = ((p.flags & BEAT_FLAG_PLAYING) != 0) ||
+                                              (now < transport_playing_until_ms);
                 if ((p.flags & BEAT_FLAG_PLAYING) != 0) {
                     transport_playing_until_ms = now + 650u;
-                    if (next_groove_ms == 0) {
-                        next_groove_ms = now + beat_ms;
-                    }
                 }
                 const bool is_live_manual = ((p.flags & BEAT_FLAG_LIVE_HIT) != 0);
                 const float vel = std::clamp(p.velocity / 127.0f, 0.25f, 1.0f);
 
                 // Physical 3-row x 4-col pad mapping from KANTAN Play core (pkt.extra = pad 0..11):
-                //   row 0 (pad 0..3):  Top Row    (上段 P9..P12) -> Pitch UP only (+18..+26 deg, Yaw 0)
-                //   row 1 (pad 4..7):  Middle Row (中段 P5..P8)  -> Yaw LEFT/RIGHT mirrored to col (Pitch 0)
-                //   row 2 (pad 8..11): Bottom Row (下段 P1..P4)  -> Banzai Look-Up (+36..+44) or Yaw Groove (Pitch 0)
+                //   row 0 (pad 0..3):  Top Row    (上段 P9..P12) -> Upward Head-Pop Accent
+                //   row 1 (pad 4..7):  Middle Row (中段 P5..P8)  -> Stopped: Yaw mirror; Playing: keeps 3-tier groove
+                //   row 2 (pad 8..11): Bottom Row (下段 P1..P4)  -> Stopped: Yaw groove; Playing: keeps 3-tier groove
                 const std::uint8_t phys_pad = (p.extra < 12u) ? p.extra : 8u;
                 const std::uint8_t phys_row = phys_pad / 4u; // 0=Top, 1=Mid, 2=Bottom
                 const std::uint8_t phys_col = phys_pad % 4u; // 0=FarL, 1=InnerL, 2=InnerR, 3=FarR
 
-                // Rule C: Live manual finger press claims a crisp 900ms servo spotlight!
-                // Rule B: Automated loop-replayed PAD_HITs never hijack head servos away from
-                // the steady quarter-note groove.
+                const bool is_crash_banzai =
+                    (p.part_id == BEAT_PART_DRUM_OTHER) && (p.note_number == 9u || p.note_number == 10u);
+                const bool is_accent_hit =
+                    ((p.flags & BEAT_FLAG_ACCENT) != 0) ||
+                    is_crash_banzai ||
+                    (p.part_id == BEAT_PART_DRUM_SNARE && p.note_number == 3u) ||
+                    (is_live_manual && phys_row == 0u);
+
+                // While transport is actively dancing, keep 3-tier choreography fluid (zero 900ms freeze!)
+                // and fire lively ~280ms upward head-pop accents on CLAP/CRASH/Top-Row hits.
+                // When transport is stopped, live manual hits retain crisp 1-axis tactile head feedback.
                 auto drive_manual_row_1axis = [&](std::uint32_t min_gap_ms) {
-                    if (!is_live_manual) {
+                    if (is_accent_hit) {
+                        trigger_accent_pop(now, vel);
                         return;
                     }
-                    manual_override_until_ms = now + 900u;
+                    if (!is_live_manual || transport_active) {
+                        return;
+                    }
+                    manual_override_until_ms = now + 700u;
                     if (scratch_active || (!woke_now && (now - last_pad_servo_ms) < min_gap_ms)) {
                         return;
                     }
                     last_pad_servo_ms = now;
                     if (phys_row == 0u) {
-                        // Top Row (上段): crisp Pitch UP pop ONLY (+18..+26 deg, Yaw centered at 0)
-                        const float pitch = std::clamp((18.0f + 8.0f * vel) * sp.servo_scale, 16.0f, 30.0f);
-                        apply_pitch_only(pitch, 120, now + std::min<std::uint32_t>(half_beat_ms, 185u), 0.0f);
+                        const float pitch = std::clamp((28.0f + 4.0f * vel), 28.0f, 32.0f);
+                        apply_pitch_only(pitch, 120, now + 220u, 0.0f);
                     } else if (phys_row == 1u) {
-                        // Middle Row (中段): clean tactile Yaw LEFT/RIGHT mirror ONLY (Pitch held at 0)
-                        // with deterministic packet-parity bounce on repeated hits so all units match.
                         static constexpr float kMidColYaw[4] = {-34.0f, -24.0f, 24.0f, 34.0f};
                         float yaw = kMidColYaw[phys_col] * (0.90f + 0.10f * vel);
                         if (std::fabs(yaw - cmd_yaw) < 18.0f) {
@@ -553,8 +647,6 @@ void beat_dance_task(void*)
                         sway_dir = (yaw >= 0.0f) ? 1 : -1;
                         apply_yaw_only(yaw, 180);
                     } else {
-                        // Bottom Row (下段, non-Banzai): deterministic packet-parity +/-30 deg Yaw ONLY
-                        // (Pitch held at 0) so multiple Stack-chans never drift 180 deg opposite.
                         sway_dir = ((p.seq_num & 1u) == 0u) ? 1 : -1;
                         apply_yaw_only(sway_dir * 30.0f, 180);
                     }
@@ -571,9 +663,6 @@ void beat_dance_task(void*)
                     }
                 };
 
-                const bool is_crash_banzai =
-                    (p.part_id == BEAT_PART_DRUM_OTHER) && (p.note_number == 9u || p.note_number == 10u);
-
                 if (p.part_id == BEAT_PART_VOICE_SHOT) {
                     // Voice one-shot shout (#2): dramatic Pitch UP Look-Up (+40 deg, Yaw 0) + Banzai!
                     const char* shout = voice_shout_text(p.note_number);
@@ -586,9 +675,9 @@ void beat_dance_task(void*)
                     mouth_level = 1.0f;
                     shout_until_ms = now + 720u;
                     if (is_live_manual) {
-                        manual_override_until_ms = now + 900u;
+                        manual_override_until_ms = now + 520u;
                         if (!scratch_active) {
-                            apply_pitch_only(40.0f, 140, now + 380u, 0.0f);
+                            apply_pitch_only(40.0f, 140, now + 360u, 0.0f);
                             last_pad_servo_ms = now;
                         }
                         trigger_banzai(now, 780u, /*allow_phys_spin=*/true);
@@ -602,14 +691,10 @@ void beat_dance_task(void*)
                     }
                     emit_sparkles(now, 3u, /*force=*/is_live_manual);
                 } else if (is_crash_banzai) {
-                    // Crash / Ride Banzai: Pitch UP Look-Up (+36 deg, Yaw 0) + Banzai on live hit!
+                    // Crash / Ride Banzai: lively upward head-pop accent (+32 deg) + Banzai!
                     shout_until_ms = std::max(shout_until_ms, now + 520u);
+                    trigger_accent_pop(now, 1.0f);
                     if (is_live_manual) {
-                        manual_override_until_ms = now + 900u;
-                        if (!scratch_active) {
-                            apply_pitch_only(36.0f, 135, now + 340u, 0.0f);
-                            last_pad_servo_ms = now;
-                        }
                         trigger_banzai(now, 580u, /*allow_phys_spin=*/true);
                     } else if (now >= manual_override_until_ms) {
                         trigger_banzai(now, 480u, /*allow_phys_spin=*/false);
@@ -701,8 +786,9 @@ void beat_dance_task(void*)
             }
 
             case BEAT_EVENT_TICK: {
-                // Rule B: Steady Quarter-Note Groove on BEAT_EVENT_TICK during Play!
+                // Synchronized 3-tier dance phase & mode lock on every BEAT_EVENT_TICK during Play!
                 sync_section_from_flags(p.flags);
+                sync_dance_mode_from_flags(p.flags, now);
                 const auto sp = section_profile(current_section, multi_section_seen);
                 if (BEAT_KEY_MOOD_IS_VALID(p.velocity)) {
                     key_valid = true;
@@ -714,26 +800,7 @@ void beat_dance_task(void*)
                     last_active_ms = now;
                     is_idle = false;
                     transport_playing_until_ms = now + 650u;
-                    next_groove_ms = now + beat_ms;
-                    const std::uint8_t step64 = p.note_number & 0x3Fu;
-                    const std::uint8_t delta = (prev_tick_step64 <= 63u)
-                                                   ? static_cast<std::uint8_t>((step64 - prev_tick_step64) & 63u)
-                                                   : 16u;
-                    prev_tick_step64 = step64;
-                    last_env_qbeat = (step64 >> 4) & 0x03u;
-                    int tick_dir = 0;
-                    if (delta == 32u) {
-                        // 0.5x SP-DWN (ticks at step64 = 0, 32)
-                        tick_dir = (((step64 >> 5) & 1u) == 0u) ? 1 : -1;
-                    } else if ((step64 & 15u) != 0u || (delta > 0u && delta <= 12u)) {
-                        // 1.5x SP-UP (6 ticks/bar: step64 = 0, 12, 20, 32, 44, 52)
-                        const std::uint32_t slot6 = ((static_cast<std::uint32_t>(step64) + 4u) * 6u) >> 6;
-                        tick_dir = ((slot6 & 1u) == 0u) ? 1 : -1;
-                    } else {
-                        // 1.0x standard quarter-note beats (0, 16, 32, 48 -> +1, -1, +1, -1)
-                        tick_dir = (((step64 >> 4) & 1u) == 0u) ? 1 : -1;
-                    }
-                    step_beat_groove(now, tick_dir);
+                    lock_dance_phase(p.note_number & 0x3Fu, 0.55f, now);
 
                     const bool downbeat = (p.note_number == 0);
                     if (downbeat && now >= pad_led_lock_until_ms) {
@@ -764,10 +831,12 @@ void beat_dance_task(void*)
                 nod_up = false;
                 manual_override_until_ms = 0;
                 transport_playing_until_ms = 0;
-                next_groove_ms = 0;
-                last_groove_ms = 0;
-                prev_tick_step64 = 0xFFu;
-                last_env_qbeat = 0xFFu;
+                active_dance_mode = DANCE_MODE_SWAY;
+                prev_dance_mode = DANCE_MODE_SWAY;
+                mode_blend_start_ms = 0;
+                dance_phi_valid = false;
+                dance_ramp_start_ms = 0;
+                accent_pop_active = false;
                 shout_until_ms = 0;
                 banzai_until_ms = 0;
                 drum_bounce_until_ms = 0;
@@ -792,6 +861,7 @@ void beat_dance_task(void*)
             }
 
             case BEAT_EVENT_FX: {
+                sync_dance_mode_from_flags(p.flags, now);
                 // Phase 2 (#3): DJ FX — Scratch lever rapid head-shake & Gater LED strobe (no Tape Stop)
                 if (p.part_id == BEAT_FX_SCRATCH) {
                     const bool active = (p.note_number != 0);
@@ -925,13 +995,90 @@ void beat_dance_task(void*)
             apply_servo(0.0f, nod_return_pitch, 135);
         }
 
-        // Steady BPM-locked Quarter-Note Groove during Play (handles 2-bar/4-bar loops and
-        // Music Player seamlessly between BEAT_EVENT_TICKs; yields cleanly to manual 600ms spotlight).
-        if (!is_idle && now < transport_playing_until_ms && next_groove_ms != 0 && now >= next_groove_ms) {
-            const std::uint32_t beat_ms = static_cast<std::uint32_t>(
-                std::clamp<float>(60000.0f / std::clamp(bpm, 50.0f, 220.0f), 250.0f, 1200.0f));
-            next_groove_ms = now + beat_ms;
-            step_beat_groove(now);
+        // 50 Hz 3-Tier Synchronized Dance Choreography Engine (SWAY / FIGURE8 / VHOP)
+        // + smooth ~150ms crossfade on mode transitions + lively ~280ms upward head-pop accents!
+        if (!is_idle && !scratch_active && !nod_up && now >= manual_override_until_ms) {
+            if (now < transport_playing_until_ms) {
+                if (!dance_phi_valid) {
+                    dance_phi = 0.0f;
+                    dance_phi_valid = true;
+                    dance_last_step_ms = now;
+                    dance_ramp_start_ms = now;
+                }
+                const std::uint32_t dt_ms =
+                    (dance_last_step_ms != 0 && now >= dance_last_step_ms)
+                        ? std::min<std::uint32_t>(now - dance_last_step_ms, 80u)
+                        : 20u;
+                dance_last_step_ms = now;
+
+                // Continuous phase integration: 2*PI per 2 beats (omega = PI * bpm / 60 rad/s)
+                const float omega = kPi * std::clamp(bpm, 50.0f, 220.0f) / 60.0f;
+                dance_phi = wrap_2pi(dance_phi + omega * (static_cast<float>(dt_ms) * 0.001f));
+
+                float target_yaw = 0.0f;
+                float target_pitch = 4.0f;
+                eval_dance_pose(active_dance_mode, dance_phi, target_yaw, target_pitch);
+
+                // Smooth ~150ms smoothstep crossfade when transitioning between exclusive modes
+                if (mode_blend_start_ms != 0 && (now - mode_blend_start_ms) < kModeBlendMs) {
+                    float alpha = static_cast<float>(now - mode_blend_start_ms) /
+                                  static_cast<float>(kModeBlendMs);
+                    alpha = alpha * alpha * (3.0f - 2.0f * alpha);
+                    float prev_yaw = 0.0f;
+                    float prev_pitch = 4.0f;
+                    eval_dance_pose(prev_dance_mode, dance_phi, prev_yaw, prev_pitch);
+                    target_yaw   = prev_yaw   + (target_yaw   - prev_yaw)   * alpha;
+                    target_pitch = prev_pitch + (target_pitch - prev_pitch) * alpha;
+                }
+
+                // Gentle 200ms ramp-in when starting dance from neutral home
+                if (dance_ramp_start_ms != 0 && (now - dance_ramp_start_ms) < kDanceRampMs) {
+                    float ramp = static_cast<float>(now - dance_ramp_start_ms) /
+                                 static_cast<float>(kDanceRampMs);
+                    ramp = ramp * ramp * (3.0f - 2.0f * ramp);
+                    target_yaw   *= ramp;
+                    target_pitch *= ramp;
+                }
+
+                // One-shot ~280ms upward head-pop accent (CLAP / CRASH / Top-Row)
+                if (accent_pop_active) {
+                    const std::uint32_t el = now - accent_pop_start_ms;
+                    if (el >= kAccentPopDurMs) {
+                        accent_pop_active = false;
+                    } else {
+                        float env = 0.0f;
+                        if (el < 90u) {
+                            env = std::sin((static_cast<float>(el) / 90.0f) * (kPi * 0.5f));
+                        } else {
+                            const float t = static_cast<float>(el - 90u) /
+                                            static_cast<float>(kAccentPopDurMs - 90u);
+                            env = 0.5f * (1.0f + std::cos(t * kPi));
+                        }
+                        target_pitch = target_pitch + (accent_pop_peak_pitch - target_pitch) * env;
+                        target_pitch = std::clamp(target_pitch, -5.0f, 52.0f);
+                    }
+                }
+
+                apply_servo_stream(target_yaw, target_pitch, 60u);
+            } else if (accent_pop_active) {
+                // Standalone CLAP/CRASH/Top-Row upward head-pop while transport is stopped
+                const std::uint32_t el = now - accent_pop_start_ms;
+                if (el >= kAccentPopDurMs) {
+                    accent_pop_active = false;
+                    apply_servo_stream(0.0f, 0.0f, 120u);
+                } else {
+                    float env = 0.0f;
+                    if (el < 90u) {
+                        env = std::sin((static_cast<float>(el) / 90.0f) * (kPi * 0.5f));
+                    } else {
+                        const float t = static_cast<float>(el - 90u) /
+                                        static_cast<float>(kAccentPopDurMs - 90u);
+                        env = 0.5f * (1.0f + std::cos(t * kPi));
+                    }
+                    const float p_pop = std::clamp(accent_pop_peak_pitch * env, -5.0f, 52.0f);
+                    apply_servo_stream(0.0f, p_pop, 60u);
+                }
+            }
         }
 
         // Graceful idle return when audio stops for > 1.8 s (regardless of section)
@@ -941,10 +1088,12 @@ void beat_dance_task(void*)
             beat_env = parts_env = music_env = 0.0f;
             manual_override_until_ms = 0;
             transport_playing_until_ms = 0;
-            next_groove_ms = 0;
-            last_groove_ms = 0;
-            prev_tick_step64 = 0xFFu;
-            last_env_qbeat = 0xFFu;
+            active_dance_mode = DANCE_MODE_SWAY;
+            prev_dance_mode = DANCE_MODE_SWAY;
+            mode_blend_start_ms = 0;
+            dance_phi_valid = false;
+            dance_ramp_start_ms = 0;
+            accent_pop_active = false;
             led_flash = 0.0f;
             led_flash_hold_until_ms = 0;
             pad_led_lock_until_ms = 0;
@@ -1049,8 +1198,6 @@ void beat_dance_task(void*)
                     hand_side_toggle = gdir;
                     drum_bounce_until_ms = now + 120u;
                     emit_drum_hand(gdir, 0.45f);
-                    apply_yaw_only(gdir * 10.0f, kMinSafeServoMs);
-                    last_pad_servo_ms = now;
                 }
             }
             last_gater_strobe_on = strobe_on;
@@ -1149,8 +1296,10 @@ void beat_dance_task(void*)
         if (!is_idle && (now - last_diag_log_ms) >= 1000u) {
             last_diag_log_ms = now;
             ESP_LOGI(kTag,
-                     "[SC:ACT_SERVO] rx=%lu bpm=%.1f sec=S%u yaw=%.1f pitch=%.1f mouth=%.2f env(b=%.2f p=%.2f m=%.2f) led=%s(#%06lX br=%u) fx(scr=%d gate=%d)",
+                     "[SC:ACT_SERVO] rx=%lu bpm=%.1f dm=%s phi=%.2f pop=%d sec=S%u yaw=%.1f pitch=%.1f mouth=%.2f env(b=%.2f p=%.2f m=%.2f) led=%s(#%06lX br=%u) fx(scr=%d gate=%d)",
                      static_cast<unsigned long>(rx_count), bpm,
+                     dance_mode_label(active_dance_mode), dance_phi,
+                     accent_pop_active ? 1 : 0,
                      static_cast<unsigned>(current_section + 1u),
                      cmd_yaw, cmd_pitch, mouth_level,
                      beat_env, parts_env, music_env,
